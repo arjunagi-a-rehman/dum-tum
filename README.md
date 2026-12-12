@@ -229,7 +229,7 @@ Every pull request automatically runs both supported interactive paths in GitHub
 ```bash
 git clone https://github.com/arjunagi-a-rehman/dum-tum.git
 mkdir -p ~/.local/share/fixit
-cp dum-tum/src/* ~/.local/share/fixit/
+cp -R dum-tum/src/* ~/.local/share/fixit/
 echo 'source "$HOME/.local/share/fixit/fixit.zsh"' >> ~/.zshrc
 ```
 
@@ -239,7 +239,7 @@ echo 'source "$HOME/.local/share/fixit/fixit.zsh"' >> ~/.zshrc
 | --- | --- |
 | `src/fixit.zsh` · `src/fixit.bash` | shell adapters (hooks) |
 | `src/fixit-common.sh` | shared fuzzy + AI core |
-| `src/fixit-ai.py` | AI payload/extract helper |
+| `src/fixit-ai.py` · `src/fixit_ai/` | AI payload/extract helper (thin entry + implementation package) |
 | `install.sh` | macOS + Linux installer |
 | `bin/dum-tum.js` | `npx` entrypoint |
 | `tests/test_shell_interactive.py` | PTY-level Zsh and Bash confirmation tests |

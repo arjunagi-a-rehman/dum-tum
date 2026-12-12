@@ -29,6 +29,9 @@ BASH_PROFILE_MARKER_BEGIN="# >>> dum-tum bashrc loader >>>"
 BASH_PROFILE_MARKER_END="# <<< dum-tum bashrc loader <<<"
 INSTALL_SENTINEL=".dum-tum-install"
 INSTALL_SENTINEL_VALUE="dum-tum-install-v1"
+RUNTIME_FILES=(fixit-common.sh fixit.zsh fixit.bash fixit-ai.py)
+RUNTIME_PACKAGE="fixit_ai"
+RUNTIME_PACKAGE_FILES=(__init__.py antigravity.py bodies.py cli.py context.py helptext.py opencode.py payloads.py rcfile.py repair.py secrets.py shellwords.py supervisor.py text.py tty.py)
 UNINSTALL_TARGET=""
 
 INSTALLER_SOURCE="${BASH_SOURCE[0]:-}"
@@ -429,16 +432,25 @@ load_existing_config() {
   fi
 }
 
+legacy_runtime_files_present() {
+  local target="$1" f
+  for f in "${RUNTIME_FILES[@]}"; do
+    [[ -f "$target/$f" && ! -L "$target/$f" ]] || return 1
+  done
+}
+
 runtime_files_present() {
   local target="$1" f
-  for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
-    [[ -f "$target/$f" && ! -L "$target/$f" ]] || return 1
+  legacy_runtime_files_present "$target" || return 1
+  [[ -d "$target/$RUNTIME_PACKAGE" && ! -L "$target/$RUNTIME_PACKAGE" ]] || return 1
+  for f in "${RUNTIME_PACKAGE_FILES[@]}"; do
+    [[ -f "$target/$RUNTIME_PACKAGE/$f" && ! -L "$target/$RUNTIME_PACKAGE/$f" ]] || return 1
   done
 }
 
 legacy_install_signature() {
   local target="$1" line
-  runtime_files_present "$target" || return 1
+  legacy_runtime_files_present "$target" || return 1
   IFS= read -r line < "$target/fixit-common.sh" || return 1
   [[ "$line" == '# shellcheck shell=bash' ]] || return 1
   IFS= read -r line < "$target/fixit.zsh" || return 1
@@ -453,10 +465,11 @@ install_identity_valid() {
   local target="$1" sentinel="$1/$INSTALL_SENTINEL" lines
   if [[ -e "$sentinel" || -L "$sentinel" ]]; then
     [[ -f "$sentinel" && ! -L "$sentinel" ]] || return 1
-    runtime_files_present "$target" || return 1
     lines="$(wc -l < "$sentinel")"
     [[ "$lines" -eq 1 ]] || return 1
-    grep -qxF "$INSTALL_SENTINEL_VALUE" "$sentinel"
+    grep -qxF "$INSTALL_SENTINEL_VALUE" "$sentinel" || return 1
+    runtime_files_present "$target" && return 0
+    legacy_install_signature "$target"
     return
   fi
   legacy_install_signature "$target"
@@ -466,7 +479,8 @@ install_directory_is_exclusive() {
   local target="$1" unexpected
   unexpected="$(find "$target" -mindepth 1 -maxdepth 1 \
     ! \( -name fixit-common.sh -o -name fixit.zsh -o -name fixit.bash \
-         -o -name fixit-ai.py -o -name "$INSTALL_SENTINEL" \) \
+         -o -name fixit-ai.py -o -name "$RUNTIME_PACKAGE" \
+         -o -name "$INSTALL_SENTINEL" \) \
     -print -quit)" || return 1
   [[ -z "$unexpected" ]]
 }
@@ -780,16 +794,30 @@ runtime_mode() {
 
 validate_staged_runtime() {
   local stage="$1" f mode
+  local -a python_files=("$stage/fixit-ai.py")
   runtime_files_present "$stage" || {
     err "Staged runtime is incomplete"
     return 1
   }
-  for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
+  for f in "${RUNTIME_FILES[@]}"; do
     mode="$(runtime_mode "$stage/$f")" || return 1
     if [[ "$mode" != 644 ]]; then
       err "Invalid permissions on staged runtime file: $f"
       return 1
     fi
+  done
+  mode="$(runtime_mode "$stage/$RUNTIME_PACKAGE")" || return 1
+  if [[ "$mode" != 755 ]]; then
+    err "Invalid permissions on staged runtime directory: $RUNTIME_PACKAGE"
+    return 1
+  fi
+  for f in "${RUNTIME_PACKAGE_FILES[@]}"; do
+    mode="$(runtime_mode "$stage/$RUNTIME_PACKAGE/$f")" || return 1
+    if [[ "$mode" != 644 ]]; then
+      err "Invalid permissions on staged runtime file: $RUNTIME_PACKAGE/$f"
+      return 1
+    fi
+    python_files+=("$stage/$RUNTIME_PACKAGE/$f")
   done
   bash -n "$stage/fixit-common.sh" && bash -n "$stage/fixit.bash" || {
     err "Invalid shell syntax in staged Bash runtime"
@@ -806,9 +834,10 @@ import ast
 import pathlib
 import sys
 
-path = pathlib.Path(sys.argv[1])
-ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-' "$stage/fixit-ai.py" || {
+for name in sys.argv[1:]:
+    path = pathlib.Path(name)
+    ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+' "${python_files[@]}" || {
     err "Invalid Python syntax in staged runtime"
     return 1
   }
@@ -929,30 +958,49 @@ stage_runtime() {
   if [[ -d "$INSTALL_DIR" ]]; then
     cp -pR "$INSTALL_DIR/." "$TX_STAGE/" || return 1
     chmod 700 "$TX_STAGE" || return 1
-    for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py "$INSTALL_SENTINEL"; do
+    for f in "${RUNTIME_FILES[@]}" "$INSTALL_SENTINEL"; do
       rm -f "$TX_STAGE/$f" || return 1
     done
+    rm -rf "${TX_STAGE:?}/$RUNTIME_PACKAGE" || return 1
   fi
   if [[ -n "$SELF_DIR" ]]; then
     use_local=1
-    for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
+    for f in "${RUNTIME_FILES[@]}"; do
       [[ -f "$SELF_DIR/src/$f" ]] || use_local=0
+    done
+    [[ -d "$SELF_DIR/src/$RUNTIME_PACKAGE" ]] || use_local=0
+    for f in "${RUNTIME_PACKAGE_FILES[@]}"; do
+      [[ -f "$SELF_DIR/src/$RUNTIME_PACKAGE/$f" ]] || use_local=0
     done
   fi
   if [[ "$use_local" -eq 1 ]]; then
     info "Using local scripts from $SELF_DIR/src"
-    for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
-      cp "$SELF_DIR/src/$f" "$TX_STAGE/$f"
+    for f in "${RUNTIME_FILES[@]}"; do
+      cp "$SELF_DIR/src/$f" "$TX_STAGE/$f" || return 1
+    done
+    mkdir -p "$TX_STAGE/$RUNTIME_PACKAGE" || return 1
+    for f in "${RUNTIME_PACKAGE_FILES[@]}"; do
+      cp "$SELF_DIR/src/$RUNTIME_PACKAGE/$f" "$TX_STAGE/$RUNTIME_PACKAGE/$f" || return 1
     done
   else
     resolve_runtime_raw
     info "Downloading scripts from GitHub…"
-    for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
-      curl -fsSL "$RUNTIME_RAW/src/$f" -o "$TX_STAGE/$f"
+    for f in "${RUNTIME_FILES[@]}"; do
+      curl -fsSL "$RUNTIME_RAW/src/$f" -o "$TX_STAGE/$f" || return 1
+    done
+    mkdir -p "$TX_STAGE/$RUNTIME_PACKAGE" || return 1
+    for f in "${RUNTIME_PACKAGE_FILES[@]}"; do
+      curl -fsSL "$RUNTIME_RAW/src/$RUNTIME_PACKAGE/$f" \
+        -o "$TX_STAGE/$RUNTIME_PACKAGE/$f" || return 1
     done
   fi
-  chmod 644 "$TX_STAGE"/fixit-common.sh "$TX_STAGE"/fixit.zsh \
-    "$TX_STAGE"/fixit.bash "$TX_STAGE"/fixit-ai.py
+  chmod 755 "$TX_STAGE/$RUNTIME_PACKAGE"
+  for f in "${RUNTIME_FILES[@]}"; do
+    chmod 644 "$TX_STAGE/$f"
+  done
+  for f in "${RUNTIME_PACKAGE_FILES[@]}"; do
+    chmod 644 "$TX_STAGE/$RUNTIME_PACKAGE/$f"
+  done
   printf '%s\n' "$INSTALL_SENTINEL_VALUE" > "$TX_STAGE/$INSTALL_SENTINEL"
   chmod 644 "$TX_STAGE/$INSTALL_SENTINEL"
   validate_staged_runtime "$TX_STAGE"

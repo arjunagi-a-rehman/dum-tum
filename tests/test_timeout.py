@@ -22,6 +22,7 @@ SHELLS = [path for name in ("bash", "zsh") if (path := shutil.which(name))]
 SPEC = spec_from_file_location("fixit_ai_timeout_test", AI_HELPER)
 AI_MODULE = module_from_spec(SPEC)
 SPEC.loader.exec_module(AI_MODULE)
+SUPERVISOR = sys.modules["fixit_ai.supervisor"]
 
 
 class TimeoutTests(unittest.TestCase):
@@ -169,8 +170,8 @@ class TimeoutTests(unittest.TestCase):
         process = mock.Mock()
         process.communicate.side_effect = RuntimeError("communicate failed")
         process.poll.return_value = None
-        with mock.patch.object(AI_MODULE.subprocess, "Popen", return_value=process), mock.patch.object(
-            AI_MODULE, "_stop_process", return_value=(b"", b"")
+        with mock.patch.object(SUPERVISOR.subprocess, "Popen", return_value=process), mock.patch.object(
+            SUPERVISOR, "_stop_process", return_value=(b"", b"")
         ) as stop_process:
             with self.assertRaisesRegex(RuntimeError, "communicate failed"):
                 AI_MODULE.run_with_timeout(1, ["provider"])
