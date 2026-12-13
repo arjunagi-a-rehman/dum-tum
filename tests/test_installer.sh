@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+unset FX_PROVIDER FX_MODEL FX_VARIANT OPENROUTER_API_KEY OPENAI_API_KEY \
+  ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY
+
+fail() {
+  printf 'Assertion failed at %s:%s\n' "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" >&2
+  exit 1
+}
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMPD="$(mktemp -d)"
 trap 'rm -rf "$TMPD"' EXIT
@@ -28,10 +36,10 @@ assert_config_round_trip() {
   local shell_bin="$1" rc_file="$2" provider="$3" model="$4" variant="$5" key="$6"
   "$shell_bin" -c '
     source "$1"
-    [[ "$FX_PROVIDER" == "$2" ]]
-    [[ "$FX_MODEL" == "$3" ]]
-    [[ "${FX_VARIANT:-}" == "$4" ]]
-    [[ -z "$5" || "${OPENROUTER_API_KEY:-}" == "$5" ]]
+    [[ "$FX_PROVIDER" == "$2" ]] || exit 1
+    [[ "$FX_MODEL" == "$3" ]] || exit 1
+    [[ "${FX_VARIANT:-}" == "$4" ]] || exit 1
+    [[ -z "$5" || "${OPENROUTER_API_KEY:-}" == "$5" ]] || exit 1
   ' dum-tum-test "$rc_file" "$provider" "$model" "$variant" "$key"
 }
 
@@ -103,8 +111,8 @@ env \
     > "$TMPD/quoted-output"
 assert_config_round_trip /bin/bash "$special_home/.bashrc" codex "$special_model" "$special_variant" ""
 assert_config_round_trip "$(command -v zsh)" "$special_home/.zshrc" codex "$special_model" "$special_variant" ""
-[[ ! -e "$model_sub_marker" && ! -e "$model_tick_marker" ]]
-[[ ! -e "$variant_sub_marker" && ! -e "$variant_tick_marker" ]]
+[[ ! -e "$model_sub_marker" && ! -e "$model_tick_marker" ]] || fail
+[[ ! -e "$variant_sub_marker" && ! -e "$variant_tick_marker" ]] || fail
 
 key_sub_marker="$TMPD/key-substitution-ran"
 key_tick_marker="$TMPD/key-backtick-ran"
@@ -122,7 +130,7 @@ env \
     > "$TMPD/key-output"
 assert_config_round_trip /bin/bash "$key_home/.bashrc" openrouter "$special_model" "" "$special_key"
 assert_config_round_trip "$(command -v zsh)" "$key_home/.zshrc" openrouter "$special_model" "" "$special_key"
-[[ ! -e "$key_sub_marker" && ! -e "$key_tick_marker" ]]
+[[ ! -e "$key_sub_marker" && ! -e "$key_tick_marker" ]] || fail
 
 newline_model=$'line one\nline two'
 mkdir -p "$TMPD/newline-home"
@@ -136,7 +144,7 @@ if env \
   exit 1
 fi
 grep -q 'model must not contain newline characters' "$TMPD/newline-output"
-[[ ! -e "$TMPD/newline-install" && ! -e "$TMPD/newline-home/.bashrc" ]]
+[[ ! -e "$TMPD/newline-install" && ! -e "$TMPD/newline-home/.bashrc" ]] || fail
 
 newline_install="$TMPD/install"$'\n'"target"
 if env \
@@ -149,7 +157,7 @@ if env \
   exit 1
 fi
 grep -q 'FIXIT_HOME must not contain newline characters' "$TMPD/newline-path-output"
-[[ ! -e "$newline_install" ]]
+[[ ! -e "$newline_install" ]] || fail
 
 assert_malformed_preserved() {
   local name="$1" content="$2"
@@ -161,7 +169,7 @@ assert_malformed_preserved() {
     exit 1
   fi
   cmp "$home/original" "$home/.bashrc"
-  [[ ! -e "$install_dir" ]]
+  [[ ! -e "$install_dir" ]] || fail
   grep -q 'Malformed dum-tum block' "$home/output"
 }
 
@@ -180,15 +188,15 @@ printf '%s\n' \
 printf 'after-config-no-newline' >> "$update_home/.bashrc"
 chmod 640 "$update_home/.bashrc"
 run_local_install "$update_home" "$TMPD/update-install" bash > "$TMPD/update-output"
-[[ "$(file_mode "$update_home/.bashrc")" == 640 ]]
+[[ "$(file_mode "$update_home/.bashrc")" == 640 ]] || fail
 grep -qxF 'before-config' "$update_home/.bashrc"
-[[ "$(tail -c 23 "$update_home/.bashrc")" == 'after-config-no-newline' ]]
-[[ "$(tail -c 1 "$update_home/.bashrc" | od -An -tuC | tr -d ' ')" != 10 ]]
+[[ "$(tail -c 23 "$update_home/.bashrc")" == 'after-config-no-newline' ]] || fail
+[[ "$(tail -c 1 "$update_home/.bashrc" | od -An -tuC | tr -d ' ')" != 10 ]] || fail
 if grep -qF 'old-managed-content' "$update_home/.bashrc"; then
   exit 1
 fi
-[[ "$(grep -cxF '# >>> fixit.zsh >>>' "$update_home/.bashrc")" -eq 1 ]]
-[[ "$(grep -cxF '# <<< fixit.zsh <<<' "$update_home/.bashrc")" -eq 1 ]]
+[[ "$(grep -cxF '# >>> fixit.zsh >>>' "$update_home/.bashrc")" -eq 1 ]] || fail
+[[ "$(grep -cxF '# <<< fixit.zsh <<<' "$update_home/.bashrc")" -eq 1 ]] || fail
 
 symlink_home="$TMPD/symlink-home"
 mkdir -p "$symlink_home/config"
@@ -196,9 +204,9 @@ printf 'symlink-target-prefix\n' > "$symlink_home/config/bashrc"
 chmod 644 "$symlink_home/config/bashrc"
 ln -s config/bashrc "$symlink_home/.bashrc"
 run_local_install "$symlink_home" "$TMPD/symlink-install" bash > "$TMPD/symlink-output"
-[[ -L "$symlink_home/.bashrc" ]]
-[[ "$(readlink "$symlink_home/.bashrc")" == 'config/bashrc' ]]
-[[ "$(file_mode "$symlink_home/config/bashrc")" == 644 ]]
+[[ -L "$symlink_home/.bashrc" ]] || fail
+[[ "$(readlink "$symlink_home/.bashrc")" == 'config/bashrc' ]] || fail
+[[ "$(file_mode "$symlink_home/config/bashrc")" == 644 ]] || fail
 grep -qxF 'symlink-target-prefix' "$symlink_home/config/bashrc"
 grep -qxF '# >>> fixit.zsh >>>' "$symlink_home/config/bashrc"
 
@@ -214,8 +222,8 @@ env \
   OPENROUTER_API_KEY=managed-secret \
   "$ROOT/install.sh" --yes --skip-deps --skip-ai-test --provider openrouter \
     --model safe-model --shell both > "$TMPD/uninstall-install-output"
-[[ "$(file_mode "$uninstall_home/.bashrc")" == 600 ]]
-[[ "$(file_mode "$uninstall_home/.zshrc")" == 600 ]]
+[[ "$(file_mode "$uninstall_home/.bashrc")" == 600 ]] || fail
+[[ "$(file_mode "$uninstall_home/.zshrc")" == 600 ]] || fail
 printf '%s\n' "export OPENAI_API_KEY='outside-secret'" "export GOOGLE_API_KEY='outside-google'" \
   >> "$uninstall_home/.bashrc"
 chmod 640 "$uninstall_home/.bashrc" "$uninstall_home/.zshrc"
@@ -225,9 +233,9 @@ env \
   PATH="$provider_fixture_path" \
   SHELL=/bin/bash \
   "$ROOT/install.sh" --uninstall > "$TMPD/uninstall-output"
-[[ ! -e "$TMPD/uninstall-target" ]]
-[[ "$(file_mode "$uninstall_home/.bashrc")" == 640 ]]
-[[ "$(file_mode "$uninstall_home/.zshrc")" == 640 ]]
+[[ ! -e "$TMPD/uninstall-target" ]] || fail
+[[ "$(file_mode "$uninstall_home/.bashrc")" == 640 ]] || fail
+[[ "$(file_mode "$uninstall_home/.zshrc")" == 640 ]] || fail
 if grep -qF '# >>> fixit.zsh >>>' "$uninstall_home/.bashrc" || \
    grep -qF '# >>> fixit.zsh >>>' "$uninstall_home/.zshrc" || \
    grep -qE '^unset .*API_KEY' "$uninstall_home/.bashrc"; then
@@ -236,8 +244,8 @@ fi
 /bin/bash -c '
   unset OPENAI_API_KEY GOOGLE_API_KEY
   source "$1"
-  [[ "$OPENAI_API_KEY" == outside-secret ]]
-  [[ "$GOOGLE_API_KEY" == outside-google ]]
+  [[ "$OPENAI_API_KEY" == outside-secret ]] || exit 1
+  [[ "$GOOGLE_API_KEY" == outside-google ]] || exit 1
 ' dum-tum-test "$uninstall_home/.bashrc"
 
 byte_home="$TMPD/byte-uninstall-home"
@@ -265,7 +273,7 @@ env \
   PATH="$provider_fixture_path" \
   SHELL=/bin/bash \
   "$ROOT/install.sh" --uninstall > "$TMPD/noop-output"
-[[ ! -e "$noop_home/.zshrc" && ! -e "$noop_home/.bashrc" && ! -e "$TMPD/noop-target" ]]
+[[ ! -e "$noop_home/.zshrc" && ! -e "$noop_home/.bashrc" && ! -e "$TMPD/noop-target" ]] || fail
 grep -q 'Nothing to uninstall' "$TMPD/noop-output"
 
 preflight_home="$TMPD/uninstall-preflight-home"
@@ -373,7 +381,7 @@ if env \
   exit 1
 fi
 cmp "$empty_home/bashrc-original" "$empty_home/.bashrc"
-[[ -d "$empty_home/.local/share/fixit" ]]
+[[ -d "$empty_home/.local/share/fixit" ]] || fail
 
 legacy_home="$TMPD/legacy-home"
 legacy_target="$TMPD/legacy-target"
@@ -386,7 +394,7 @@ env \
   PATH="$provider_fixture_path" \
   SHELL=/bin/bash \
   "$ROOT/install.sh" --uninstall > "$TMPD/legacy-output"
-[[ ! -e "$legacy_target" ]]
+[[ ! -e "$legacy_target" ]] || fail
 
 default_home="$TMPD/default-home"
 mkdir -p "$default_home"
@@ -402,7 +410,7 @@ env -u FIXIT_HOME \
   PATH="$provider_fixture_path" \
   SHELL=/bin/bash \
   "$ROOT/install.sh" --uninstall > "$TMPD/default-uninstall-output"
-[[ ! -e "$default_home/.local/share/fixit" ]]
+[[ ! -e "$default_home/.local/share/fixit" ]] || fail
 
 if [[ -n "$(find "$TMPD" -name '.dum-tum-uninstall.*' -print -quit)" ]]; then
   exit 1
@@ -417,7 +425,7 @@ if env \
   exit 1
 fi
 grep -q 'Refusing to install into protected path' "$TMPD/protected-home-output"
-[[ -z "$(find "$protected_home" -mindepth 1 -print -quit)" ]]
+[[ -z "$(find "$protected_home" -mindepth 1 -print -quit)" ]] || fail
 
 protected_work="$TMPD/protected-install-work"
 protected_work_home="$TMPD/protected-install-work-home"
@@ -431,8 +439,8 @@ if (
   exit 1
 fi
 grep -q 'Refusing to install into protected path' "$TMPD/protected-work-output"
-[[ -z "$(find "$protected_work" -mindepth 1 -print -quit)" ]]
-[[ -z "$(find "$protected_work_home" -mindepth 1 -print -quit)" ]]
+[[ -z "$(find "$protected_work" -mindepth 1 -print -quit)" ]] || fail
+[[ -z "$(find "$protected_work_home" -mindepth 1 -print -quit)" ]] || fail
 
 lexical_home="$TMPD/protected-lexical-home"
 mkdir -p "$lexical_home"
@@ -444,7 +452,7 @@ if env \
   exit 1
 fi
 grep -q 'Refusing to install into protected path' "$TMPD/protected-lexical-output"
-[[ ! -e "$lexical_home/missing" ]]
+[[ ! -e "$lexical_home/missing" ]] || fail
 
 empty_home_target="$TMPD/empty-home-safe-target"
 if env \
@@ -454,7 +462,7 @@ if env \
   exit 1
 fi
 grep -q 'HOME must not be empty' "$TMPD/empty-home-install-output"
-[[ ! -e "$empty_home_target" ]]
+[[ ! -e "$empty_home_target" ]] || fail
 
 if env \
   HOME="$validation_home" FIXIT_HOME=/private/tmp PATH="$provider_fixture_path" SHELL=/bin/bash \
@@ -669,9 +677,9 @@ printf '%s\n' \
   "export FX_VARIANT=\"low\"" \
   '# <<< fixit.zsh <<<' > "$parse_home/.bashrc"
 run_clean_upgrade "$parse_home" "$parse_target" /bin/bash bash "$TMPD/safe-parse-output"
-[[ ! -e "$parse_marker" ]]
+[[ ! -e "$parse_marker" ]] || fail
 assert_config_round_trip /bin/bash "$parse_home/.bashrc" codex "$parse_model" low ""
-[[ ! -e "$parse_marker" ]]
+[[ ! -e "$parse_marker" ]] || fail
 
 missing_bin="$TMPD/missing-zsh-bin"
 missing_home="$TMPD/missing-zsh-home"
@@ -688,7 +696,7 @@ if env \
 fi
 grep -q 'Shell targets: zsh' "$TMPD/missing-zsh-output"
 grep -q 'Missing required dependencies with --skip-deps: zsh' "$TMPD/missing-zsh-output"
-[[ ! -e "$TMPD/missing-zsh-target" && ! -e "$missing_home/.zshrc" && ! -e "$missing_home/.bashrc" ]]
+[[ ! -e "$TMPD/missing-zsh-target" && ! -e "$missing_home/.zshrc" && ! -e "$missing_home/.bashrc" ]] || fail
 
 darwin_bin="$TMPD/darwin-bin"
 mkdir -p "$darwin_bin"
@@ -708,14 +716,14 @@ printf 'PROFILE_AFTER=1' >> "$profile_home/.bash_profile"
 /bin/bash -c '
   source "$1"
   source "$1"
-  [[ "$DUM_TUM_LOAD_COUNT" -eq 1 ]]
-  [[ "$FX_PROVIDER" == none ]]
+  [[ "$DUM_TUM_LOAD_COUNT" -eq 1 ]] || exit 1
+  [[ "$FX_PROVIDER" == none ]] || exit 1
 ' dum-tum-test "$profile_home/.bash_profile"
 env \
   HOME="$profile_home" FIXIT_HOME="$profile_target" PATH="$darwin_path" SHELL=/bin/bash \
   "$ROOT/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash \
     > "$TMPD/profile-reinstall-output"
-[[ "$(grep -cxF '# >>> dum-tum bashrc loader >>>' "$profile_home/.bash_profile")" -eq 1 ]]
+[[ "$(grep -cxF '# >>> dum-tum bashrc loader >>>' "$profile_home/.bash_profile")" -eq 1 ]] || fail
 env \
   HOME="$profile_home" FIXIT_HOME="$profile_target" PATH="$darwin_path" SHELL=/bin/bash \
   "$ROOT/install.sh" --uninstall > "$TMPD/profile-uninstall-output"
@@ -750,7 +758,7 @@ env \
   "$ROOT/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash \
     > "$TMPD/other-profile-output"
 grep -qxF 'source "$HOME/.other.bashrc"' "$other_profile_home/.bash_profile"
-[[ "$(grep -cxF '# >>> dum-tum bashrc loader >>>' "$other_profile_home/.bash_profile")" -eq 1 ]]
+[[ "$(grep -cxF '# >>> dum-tum bashrc loader >>>' "$other_profile_home/.bash_profile")" -eq 1 ]] || fail
 
 same_profile_home="$TMPD/same-profile-home"
 mkdir -p "$same_profile_home"
@@ -761,7 +769,7 @@ env \
   PATH="$darwin_path" SHELL=/bin/bash \
   "$ROOT/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash \
     > "$TMPD/same-profile-output"
-[[ -L "$same_profile_home/.bash_profile" ]]
+[[ -L "$same_profile_home/.bash_profile" ]] || fail
 grep -qxF 'SAME_PROFILE_BEFORE=1' "$same_profile_home/.bashrc"
 if grep -qF 'dum-tum bashrc loader' "$same_profile_home/.bashrc"; then
   exit 1
@@ -795,20 +803,20 @@ tx_profile_mode="$(file_mode "$tx_home/.bash_profile")"
 
 assert_transaction_restored() {
   local f debris
-  [[ -L "$tx_home/.zshrc" ]]
-  [[ "$(readlink "$tx_home/.zshrc")" == config/zshrc ]]
+  [[ -L "$tx_home/.zshrc" ]] || fail
+  [[ "$(readlink "$tx_home/.zshrc")" == config/zshrc ]] || fail
   cmp "$tx_snapshot/zshrc" "$tx_home/config/zshrc"
   cmp "$tx_snapshot/bashrc" "$tx_home/.bashrc"
   cmp "$tx_snapshot/bash-profile" "$tx_home/.bash_profile"
-  [[ "$(file_mode "$tx_home/config/zshrc")" == "$tx_zsh_mode" ]]
-  [[ "$(file_mode "$tx_home/.bashrc")" == "$tx_bash_mode" ]]
-  [[ "$(file_mode "$tx_home/.bash_profile")" == "$tx_profile_mode" ]]
+  [[ "$(file_mode "$tx_home/config/zshrc")" == "$tx_zsh_mode" ]] || fail
+  [[ "$(file_mode "$tx_home/.bashrc")" == "$tx_bash_mode" ]] || fail
+  [[ "$(file_mode "$tx_home/.bash_profile")" == "$tx_profile_mode" ]] || fail
   for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py .dum-tum-install; do
     cmp "$tx_snapshot/runtime/$f" "$tx_install/$f"
-    [[ "$(file_mode "$tx_snapshot/runtime/$f")" == "$(file_mode "$tx_install/$f")" ]]
+    [[ "$(file_mode "$tx_snapshot/runtime/$f")" == "$(file_mode "$tx_install/$f")" ]] || fail
   done
   diff -r "$tx_snapshot/runtime/fixit_ai" "$tx_install/fixit_ai"
-  [[ "$(file_mode "$tx_snapshot/runtime/fixit_ai")" == "$(file_mode "$tx_install/fixit_ai")" ]]
+  [[ "$(file_mode "$tx_snapshot/runtime/fixit_ai")" == "$(file_mode "$tx_install/fixit_ai")" ]] || fail
   debris="$(find "$tx_parent" "$tx_home" \
     \( -name '.dum-tum-install.*' -o -name '.dum-tum-backup.*' \
        -o -name '.dum-tum-rc.*' -o -name '.dum-tum-block.*' \) \
@@ -870,7 +878,7 @@ if env \
   exit 1
 fi
 assert_transaction_restored
-[[ -e "$tx_root/activation-failed" ]]
+[[ -e "$tx_root/activation-failed" ]] || fail
 
 rc_commit_bin="$tx_root/rc-commit-bin"
 tx_bash_target="$(cd -P "$tx_home" && pwd)/.bashrc"
@@ -896,7 +904,7 @@ if env \
   exit 1
 fi
 assert_transaction_restored
-[[ -e "$tx_root/rc-commit-failed" ]]
+[[ -e "$tx_root/rc-commit-failed" ]] || fail
 
 restore_fail_root="$TMPD/install-restore-failure"
 restore_fail_home="$restore_fail_root/home"
@@ -929,7 +937,7 @@ if env \
   exit 1
 fi
 restore_fail_backup="$(find "$restore_fail_parent" -maxdepth 1 -type d -name '.dum-tum-backup.*' -print -quit)"
-[[ -n "$restore_fail_backup" && ! -e "$restore_fail_target" ]]
+[[ -n "$restore_fail_backup" && ! -e "$restore_fail_target" ]] || fail
 grep -qxF '# previous-runtime' "$restore_fail_backup/fixit-common.sh"
 cmp "$restore_fail_root/bashrc-before" "$restore_fail_home/.bashrc"
 grep -q 'rollback is incomplete' "$restore_fail_root/output"
@@ -972,7 +980,7 @@ if env \
 fi
 rc_restore_backup="$(find "$rc_restore_fail_home" -maxdepth 1 -type f \
   -name '.dum-tum-backup.*' -print -quit)"
-[[ -n "$rc_restore_backup" ]]
+[[ -n "$rc_restore_backup" ]] || fail
 rc_restore_backup_real="$(cd -P "$(dirname "$rc_restore_backup")" && pwd)/$(basename "$rc_restore_backup")"
 cmp "$rc_restore_fail_root/bashrc-before" "$rc_restore_backup"
 cmp "$rc_restore_fail_root/zshrc-before" "$rc_restore_fail_home/.zshrc"
@@ -1023,22 +1031,22 @@ assert_uninstall_commit_rollback() {
   cmp "$root/zshrc-before" "$home/.zshrc"
   cmp "$root/profile-before" "$home/.bash_profile"
   cmp "$root/bashrc-before" "$home/.bashrc"
-  [[ "$(file_mode "$home/.zshrc")" == "$zsh_mode" ]]
-  [[ "$(file_mode "$home/.bash_profile")" == "$profile_mode" ]]
-  [[ "$(file_mode "$home/.bashrc")" == "$bash_mode" ]]
+  [[ "$(file_mode "$home/.zshrc")" == "$zsh_mode" ]] || fail
+  [[ "$(file_mode "$home/.bash_profile")" == "$profile_mode" ]] || fail
+  [[ "$(file_mode "$home/.bashrc")" == "$bash_mode" ]] || fail
   assert_runtime_matches_repo "$target"
   for runtime_file in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py .dum-tum-install; do
     cmp "$root/runtime-before/$runtime_file" "$target/$runtime_file"
     [[ "$(file_mode "$root/runtime-before/$runtime_file")" == \
-       "$(file_mode "$target/$runtime_file")" ]]
+       "$(file_mode "$target/$runtime_file")" ]] || fail
   done
   diff -r "$root/runtime-before/fixit_ai" "$target/fixit_ai"
-  [[ "$(file_mode "$root/runtime-before/fixit_ai")" == "$(file_mode "$target/fixit_ai")" ]]
+  [[ "$(file_mode "$root/runtime-before/fixit_ai")" == "$(file_mode "$target/fixit_ai")" ]] || fail
   grep -q 'Uninstall failed; restored the installation and shell configuration' "$root/output"
   debris="$(find "$root" \
     \( -name '.dum-tum-uninstall.*' -o -name '.dum-tum-backup.*' -o -name '.dum-tum-rc.*' \) \
     -print -quit)"
-  [[ -z "$debris" ]]
+  [[ -z "$debris" ]] || fail
 }
 
 assert_uninstall_commit_rollback 2
@@ -1054,7 +1062,7 @@ if (
   exit 1
 fi
 grep -q 'FIXIT_HOME must be an absolute path' "$relative_root/output"
-[[ ! -e "$relative_root/work/runtime" && ! -e "$relative_root/home/.bashrc" ]]
+[[ ! -e "$relative_root/work/runtime" && ! -e "$relative_root/home/.bashrc" ]] || fail
 
 exclusive_root="$TMPD/exclusive-runtime"
 exclusive_home="$exclusive_root/home"
@@ -1150,7 +1158,7 @@ assert_signal_boundary() {
       exit 1
     fi
   fi
-  [[ -e "$root/signalled" ]]
+  [[ -e "$root/signalled" ]] || fail
   diff -r "$root/runtime-before" "$target"
   cmp "$root/bashrc-before" "$home/.bashrc"
   if [[ -f "$root/profile-before" ]]; then
@@ -1186,11 +1194,11 @@ if env HOME="$partial_home" FIXIT_HOME="$partial_target" \
   "$ROOT/install.sh" --uninstall > "$partial_root/output" 2>&1; then
   exit 1
 fi
-[[ ! -e "$partial_target" ]]
+[[ ! -e "$partial_target" ]] || fail
 partial_quarantine="$(find "$partial_root" -maxdepth 1 -type d \
   -name '.dum-tum-uninstall.*' -print -quit)"
-[[ -n "$partial_quarantine" && -d "$partial_quarantine/install" ]]
-[[ ! -e "$partial_quarantine/install/fixit-ai.py" ]]
+[[ -n "$partial_quarantine" && -d "$partial_quarantine/install" ]] || fail
+[[ ! -e "$partial_quarantine/install/fixit-ai.py" ]] || fail
 cmp "$partial_root/bashrc-before" "$partial_home/.bashrc"
 grep -q 'rollback is incomplete' "$partial_root/output"
 grep -q 'remaining recovery data is retained' "$partial_root/output"
@@ -1214,7 +1222,7 @@ env \
 assert_runtime_matches_repo "$TMPD/pinned-install"
 package_modules=("$ROOT"/src/fixit_ai/*.py)
 runtime_downloads=$((4 + ${#package_modules[@]}))
-[[ "$(wc -l < "$TMPD/curl-log" | tr -d ' ')" == "$runtime_downloads" ]]
+[[ "$(wc -l < "$TMPD/curl-log" | tr -d ' ')" == "$runtime_downloads" ]] || fail
 if grep -v '/1111111111111111111111111111111111111111/src/' "$TMPD/curl-log"; then
   exit 1
 fi
@@ -1234,8 +1242,8 @@ if env \
     < "$ROOT/install.sh" > "$TMPD/invalid-output" 2>&1; then
   exit 1
 fi
-[[ ! -s "$TMPD/invalid-curl-log" ]]
-[[ ! -e "$TMPD/invalid-install" ]]
+[[ ! -s "$TMPD/invalid-curl-log" ]] || fail
+[[ ! -e "$TMPD/invalid-install" ]] || fail
 grep -q 'GitHub returned an invalid dum-tum revision' "$TMPD/invalid-output"
 
 mkdir -p "$TMPD/review-extra-home"
@@ -1244,8 +1252,8 @@ mkdir "$TMPD/review-extra-install/user-data"
 printf 'keep me\n' > "$TMPD/review-extra-install/user-data/custom"
 ln -s user-data/custom "$TMPD/review-extra-install/custom-link"
 run_local_install "$TMPD/review-extra-home" "$TMPD/review-extra-install" bash >/dev/null
-[[ "$(cat "$TMPD/review-extra-install/user-data/custom")" == 'keep me' ]]
-[[ -L "$TMPD/review-extra-install/custom-link" ]]
+[[ "$(cat "$TMPD/review-extra-install/user-data/custom")" == 'keep me' ]] || fail
+[[ -L "$TMPD/review-extra-install/custom-link" ]] || fail
 mkdir -p "$TMPD/review-broken-source/src" "$TMPD/review-broken-home"
 cp "$ROOT/install.sh" "$TMPD/review-broken-source/"
 for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
@@ -1255,7 +1263,7 @@ cp -R "$ROOT/src/fixit_ai" "$TMPD/review-broken-source/src/"
 printf '\nif then\n' >> "$TMPD/review-broken-source/src/fixit.bash"
 if env HOME="$TMPD/review-broken-home" FIXIT_HOME="$TMPD/review-broken-install" PATH="$provider_fixture_path" SHELL=/bin/bash \
  "$TMPD/review-broken-source/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash >/dev/null 2>&1; then exit 1; fi
-[[ ! -e "$TMPD/review-broken-install" ]]
+[[ ! -e "$TMPD/review-broken-install" ]] || fail
 mkdir -p "$TMPD/review-link-home"
 run_local_install "$TMPD/review-link-home" "$TMPD/review-link-target" bash >/dev/null
 ln -s "$TMPD/review-link-target" "$TMPD/review-link"
@@ -1269,7 +1277,7 @@ cp "$ROOT/src/fixit-common.sh" "$TMPD/review-partial-source/src/"
 if env HOME="$TMPD/review-partial-home" FIXIT_HOME="$TMPD/review-partial-install" \
  FIXIT_RAW="file://$TMPD/review-partial-source" PATH="$provider_fixture_path" SHELL=/bin/bash \
  bash -s -- --yes --skip-deps --skip-ai-test --provider none --shell bash < "$ROOT/install.sh" >/dev/null 2>&1; then exit 1; fi
-[[ ! -e "$TMPD/review-partial-install" ]]
+[[ ! -e "$TMPD/review-partial-install" ]] || fail
 run_local_install "$TMPD/review-partial-home" "$TMPD/review-partial-install" bash >/dev/null
 assert_runtime_matches_repo "$TMPD/review-partial-install"
 mkdir -p "$TMPD/review-shared-home"
@@ -1277,12 +1285,12 @@ printf 'export REVIEW_KEEP=1\n' > "$TMPD/review-shared-home/shared"
 ln -s shared "$TMPD/review-shared-home/.zshrc"
 ln -s shared "$TMPD/review-shared-home/.bashrc"
 if run_local_install "$TMPD/review-shared-home" "$TMPD/review-shared-install" both >/dev/null 2>&1; then exit 1; fi
-[[ ! -e "$TMPD/review-shared-install" ]]
+[[ ! -e "$TMPD/review-shared-install" ]] || fail
 mkdir -p "$TMPD/review-hard-home"
 printf 'export REVIEW_KEEP=1\n' > "$TMPD/review-hard-home/shared"
 ln "$TMPD/review-hard-home/shared" "$TMPD/review-hard-home/.bashrc"
 if run_local_install "$TMPD/review-hard-home" "$TMPD/review-hard-install" bash >/dev/null 2>&1; then exit 1; fi
-[[ "$TMPD/review-hard-home/shared" -ef "$TMPD/review-hard-home/.bashrc" ]]
+[[ "$TMPD/review-hard-home/shared" -ef "$TMPD/review-hard-home/.bashrc" ]] || fail
 mkdir -p "$TMPD/review-marker-home"
 run_local_install "$TMPD/review-marker-home" "$TMPD/review-marker-install" bash >/dev/null
 cp "$TMPD/review-marker-home/.bashrc" "$TMPD/review-marker-before"
