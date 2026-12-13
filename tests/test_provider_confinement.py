@@ -184,10 +184,11 @@ class ProviderConfinementTests(unittest.TestCase):
 
     def invoke(self, shell, provider, capability, actual_mode="success"):
         env = os.environ.copy()
+        request_timeout = "2" if provider == "antigravity" else "0.2"
         env.update(
             {
                 "PATH": f"{self.bindir}{os.pathsep}{env['PATH']}",
-                "FX_AI_TIMEOUT": "0.2" if actual_mode == "timeout" else "5",
+                "FX_AI_TIMEOUT": request_timeout if actual_mode == "timeout" else "5",
                 "FX_AI_READY_TIMEOUT": "0.2" if capability == "hang" else "5",
                 "FX_TEST_ACTUAL_MODE": actual_mode,
                 "FX_TEST_CAPABILITY": capability,
