@@ -10,7 +10,7 @@
 | --- | --- |
 | `src/fixit.zsh` / `src/fixit.bash` | shell adapters (hooks) |
 | `src/fixit-common.sh` | shared fuzzy + AI core |
-| `src/fixit-ai.py` | AI payload/extract helper (python3) |
+| `src/fixit-ai.py` · `src/fixit_ai/` | AI payload/extract helper (python3; thin entry + implementation package) |
 | `install.sh` | macOS + Linux installer |
 | `bin/dum-tum.js` | `npx` entrypoint — just execs `install.sh` |
 | `tests/run-tests.sh` | full test suite (shell + Python + shellcheck) |

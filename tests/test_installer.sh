@@ -18,6 +18,9 @@ assert_runtime_matches_repo() {
   for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
     cmp "$ROOT/src/$f" "$install_dir/$f"
   done
+  for f in "$ROOT"/src/fixit_ai/*.py; do
+    cmp "$f" "$install_dir/fixit_ai/${f##*/}"
+  done
   grep -qxF 'dum-tum-install-v1' "$install_dir/.dum-tum-install"
 }
 
@@ -804,6 +807,8 @@ assert_transaction_restored() {
     cmp "$tx_snapshot/runtime/$f" "$tx_install/$f"
     [[ "$(file_mode "$tx_snapshot/runtime/$f")" == "$(file_mode "$tx_install/$f")" ]]
   done
+  diff -r "$tx_snapshot/runtime/fixit_ai" "$tx_install/fixit_ai"
+  [[ "$(file_mode "$tx_snapshot/runtime/fixit_ai")" == "$(file_mode "$tx_install/fixit_ai")" ]]
   debris="$(find "$tx_parent" "$tx_home" \
     \( -name '.dum-tum-install.*' -o -name '.dum-tum-backup.*' \
        -o -name '.dum-tum-rc.*' -o -name '.dum-tum-block.*' \) \
@@ -1027,6 +1032,8 @@ assert_uninstall_commit_rollback() {
     [[ "$(file_mode "$root/runtime-before/$runtime_file")" == \
        "$(file_mode "$target/$runtime_file")" ]]
   done
+  diff -r "$root/runtime-before/fixit_ai" "$target/fixit_ai"
+  [[ "$(file_mode "$root/runtime-before/fixit_ai")" == "$(file_mode "$target/fixit_ai")" ]]
   grep -q 'Uninstall failed; restored the installation and shell configuration' "$root/output"
   debris="$(find "$root" \
     \( -name '.dum-tum-uninstall.*' -o -name '.dum-tum-backup.*' -o -name '.dum-tum-rc.*' \) \
@@ -1205,7 +1212,9 @@ env \
   /bin/bash -s -- --yes --skip-deps --skip-ai-test --provider none --shell bash \
     < "$ROOT/install.sh" > "$TMPD/pinned-output"
 assert_runtime_matches_repo "$TMPD/pinned-install"
-[[ "$(wc -l < "$TMPD/curl-log" | tr -d ' ')" == 4 ]]
+package_modules=("$ROOT"/src/fixit_ai/*.py)
+runtime_downloads=$((4 + ${#package_modules[@]}))
+[[ "$(wc -l < "$TMPD/curl-log" | tr -d ' ')" == "$runtime_downloads" ]]
 if grep -v '/1111111111111111111111111111111111111111/src/' "$TMPD/curl-log"; then
   exit 1
 fi
@@ -1242,6 +1251,7 @@ cp "$ROOT/install.sh" "$TMPD/review-broken-source/"
 for f in fixit-common.sh fixit.zsh fixit.bash fixit-ai.py; do
  cp "$ROOT/src/$f" "$TMPD/review-broken-source/src/"
 done
+cp -R "$ROOT/src/fixit_ai" "$TMPD/review-broken-source/src/"
 printf '\nif then\n' >> "$TMPD/review-broken-source/src/fixit.bash"
 if env HOME="$TMPD/review-broken-home" FIXIT_HOME="$TMPD/review-broken-install" PATH="$provider_fixture_path" SHELL=/bin/bash \
  "$TMPD/review-broken-source/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash >/dev/null 2>&1; then exit 1; fi

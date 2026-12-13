@@ -25,4 +25,4 @@ if [[ "$url" == */commits/main ]]; then
 fi
 
 printf '%s\n' "$url" >> "$FIXIT_TEST_CURL_LOG"
-cp "$FIXIT_TEST_ROOT/src/${url##*/}" "$output"
+cp "$FIXIT_TEST_ROOT/src/${url##*/src/}" "$output"
