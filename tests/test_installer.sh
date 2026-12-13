@@ -1212,7 +1212,9 @@ env \
   /bin/bash -s -- --yes --skip-deps --skip-ai-test --provider none --shell bash \
     < "$ROOT/install.sh" > "$TMPD/pinned-output"
 assert_runtime_matches_repo "$TMPD/pinned-install"
-[[ "$(wc -l < "$TMPD/curl-log" | tr -d ' ')" == 4 ]]
+package_modules=("$ROOT"/src/fixit_ai/*.py)
+runtime_downloads=$((4 + ${#package_modules[@]}))
+[[ "$(wc -l < "$TMPD/curl-log" | tr -d ' ')" == "$runtime_downloads" ]]
 if grep -v '/1111111111111111111111111111111111111111/src/' "$TMPD/curl-log"; then
   exit 1
 fi
