@@ -9,7 +9,7 @@ To finish installation, run:
 Other options:
 
   npx dum-tum --provider openrouter                           enter a key in the hidden prompt
-  npx dum-tum --provider opencode --model anthropic/claude-sonnet-4
+  npx dum-tum --provider opencode --model anthropic/claude-sonnet-5-6
   npx dum-tum --uninstall
 
 For non-interactive installs, set the matching provider environment variable first

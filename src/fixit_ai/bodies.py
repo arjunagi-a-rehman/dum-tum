@@ -2,13 +2,13 @@ import json
 import os
 import sys
 
-OPENAI_COMPLETION_TOKENS = 4096
+MAX_OUTPUT_TOKENS = 4096
 
 
-def _chat_body(token_field: str, limit: int = 800) -> dict:
+def _chat_body(token_field: str) -> dict:
     return {
         "model": os.environ["FX_MODEL"],
-        token_field: limit,
+        token_field: MAX_OUTPUT_TOKENS,
         "messages": [
             {"role": "system", "content": os.environ["FX_SYS"]},
             {"role": "user", "content": os.environ["FX_USER"]},
@@ -21,13 +21,13 @@ def cmd_body_openrouter() -> None:
 
 
 def cmd_body_openai() -> None:
-    print(json.dumps(_chat_body("max_completion_tokens", OPENAI_COMPLETION_TOKENS)))
+    print(json.dumps(_chat_body("max_completion_tokens")))
 
 
 def cmd_body_anthropic() -> None:
     print(json.dumps({
         "model": os.environ["FX_MODEL"],
-        "max_tokens": 800,
+        "max_tokens": MAX_OUTPUT_TOKENS,
         "system": os.environ["FX_SYS"],
         "messages": [
             {"role": "user", "content": os.environ["FX_USER"]},

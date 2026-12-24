@@ -3,7 +3,7 @@
  * npx entrypoint — runs install.sh from the package root.
  *   npx github:arjunagi-a-rehman/dum-tum
  *   npx dum-tum          (after published to npm)
- *   npx dum-tum --provider opencode --model anthropic/claude-sonnet-4
+ *   npx dum-tum --provider opencode --model anthropic/claude-sonnet-5-6
  *   npx dum-tum --uninstall
  */
 const { spawnSync } = require("child_process");

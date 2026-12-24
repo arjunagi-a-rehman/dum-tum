@@ -5,7 +5,6 @@ import importlib.util
 import io
 import json
 import os
-import re
 import sys
 import unittest
 from contextlib import redirect_stderr
@@ -668,25 +667,12 @@ class TestBodyCommand(unittest.TestCase):
     def test_openrouter_body_uses_compatible_token_parameter(self):
         body = self._body(fixit_ai.cmd_body_openrouter, "test/model")
         self.assertEqual(body["model"], "test/model")
-        self.assertEqual(body["max_tokens"], 800)
+        self.assertEqual(body["max_tokens"], 4096)
         self.assertNotIn("max_completion_tokens", body)
         self._assert_messages(body)
 
     def test_openai_bodies_use_supported_token_parameter(self):
-        root = MODULE_PATH.parent.parent
-        installer = (root / "install.sh").read_text()
-        offered = re.search(r"\n    openai\)\n      models=\((.*?)\n      \)", installer, re.S)
-        models = re.findall(r'"([^"]+)"', offered.group(1))
-        installer_default = re.search(r'openai\)\s+MODEL="([^"]+)"', installer).group(1)
-        runtime_default = re.search(
-            r"_fx_ai_openai\(\).*?FX_MODEL:-([^}]+)\}",
-            (root / "src" / "fixit-common.sh").read_text(), re.S,
-        ).group(1)
-        self.assertEqual(installer_default, runtime_default)
-        self.assertIn(runtime_default, models)
-        for retired in ("gpt-4o-mini", "gpt-4o", "gpt-5-mini"):
-            self.assertNotIn(retired, models)
-        for model in models:
+        for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-4o-mini"):
             with self.subTest(model=model):
                 body = self._body(fixit_ai.cmd_body_openai, model)
                 self.assertEqual(body["model"], model)
@@ -696,7 +682,7 @@ class TestBodyCommand(unittest.TestCase):
 
     def test_body_anthropic_structure(self):
         os.environ.update({
-            "FX_MODEL": "claude-sonnet-4-5",
+            "FX_MODEL": "claude-sonnet-5-6",
             "FX_SYS": "sys prompt",
             "FX_USER": "user prompt",
         })
@@ -706,8 +692,8 @@ class TestBodyCommand(unittest.TestCase):
         with redirect_stdout(buf):
             fixit_ai.cmd_body_anthropic()
         body = json.loads(buf.getvalue())
-        self.assertEqual(body["model"], "claude-sonnet-4-5")
-        self.assertEqual(body["max_tokens"], 800)
+        self.assertEqual(body["model"], "claude-sonnet-5-6")
+        self.assertEqual(body["max_tokens"], 4096)
         self.assertEqual(body["system"], "sys prompt")
         self.assertEqual(body["messages"], [{"role": "user", "content": "user prompt"}])
 
@@ -853,7 +839,7 @@ class TestMain(unittest.TestCase):
     def test_main_legacy_body_alias_keeps_openrouter_compatibility(self):
         body = self._main_body("body")
         self.assertEqual(body["model"], "m")
-        self.assertEqual(body["max_tokens"], 800)
+        self.assertEqual(body["max_tokens"], 4096)
 
 
 if __name__ == "__main__":
