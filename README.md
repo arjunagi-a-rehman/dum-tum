@@ -167,6 +167,10 @@ export FX_PROVIDER="opencode"
 export FX_MODEL="anthropic/claude-sonnet-4"
 ```
 
+### Retired models
+
+Providers retire models over time. When the model in `FX_MODEL` no longer exists, Antigravity and Claude Code retry within the same time limit using that CLI's own default model, and dum-tum tells you so. OpenCode and the HTTP providers never switch models, because that could change the cost or which vendor receives your prompt; they print what to change instead. Quota, authentication, network, and timeout errors never cause a switch.
+
 ---
 
 ## How it works
@@ -198,6 +202,7 @@ Enter pressed
 | `…resolving` then timeout | check network/VPN and provider auth; try another `FX_MODEL` |
 | Old behavior after update | restart the loaded shell with `exec zsh` or `exec bash` |
 | Suggestion appears but Enter does not run it | update with `npx dum-tum@latest`, then run `exec zsh` or `exec bash` |
+| `… is no longer available` or `… is unavailable` | the provider retired the model in `FX_MODEL`, or your account can't use it; remove that line from your rc file or set a current model ([details](#retired-models)) |
 | `opencode`/`claude`/`codex`/`agy` not found | install the CLI and ensure it's on `PATH`, or switch to OpenRouter |
 
 Quick diagnostic:

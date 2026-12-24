@@ -3,9 +3,11 @@
 
 Usage:
     fixit-ai.py extract KIND    # stdin: provider output -> one command on stdout
+    fixit-ai.py provider-error KIND # stdin: failed provider output -> its structured error on stderr
     fixit-ai.py secrets-detect  # stdin: text -> exit 0 when a known secret shape is found
     fixit-ai.py secrets-redact  # stdin: text -> redacted text on stdout
     fixit-ai.py timeout SECS CMD [ARG ...] # supervise a command and its process group
+    fixit-ai.py claude-timeout SECS CMD [ARG ...] # timeout, plus one retry without a retired --model
     fixit-ai.py antigravity-request DIR OWNER SECS CMD [ARG ...] # reuse a session worker
     fixit-ai.py antigravity-stop DIR # stop a session worker and remove its directory
     fixit-ai.py body-openrouter # env FX_SYS, FX_USER, FX_MODEL -> OpenRouter JSON body

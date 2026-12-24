@@ -5,7 +5,7 @@ from .bodies import cmd_body_anthropic, cmd_body_antigravity, cmd_body_gemini, c
 from .context import cmd_payload, cmd_proj
 from .helptext import cmd_help_options
 from .opencode import cmd_opencode_config_deny
-from .payloads import cmd_extract
+from .payloads import cmd_extract, cmd_provider_error
 from .rcfile import cmd_rc_value
 from .repair import cmd_repair_line
 from .secrets import cmd_secrets_detect, cmd_secrets_redact
@@ -35,6 +35,8 @@ def main() -> None:
         raise SystemExit(cmd_opencode_config_deny())
     elif mode == "timeout":
         raise SystemExit(cmd_timeout(sys.argv[2:]))
+    elif mode == "claude-timeout":
+        raise SystemExit(cmd_timeout(sys.argv[2:], "claude"))
     elif mode == "antigravity-request":
         raise SystemExit(cmd_antigravity_request(sys.argv[2:]))
     elif mode == "antigravity-stop":
@@ -53,6 +55,8 @@ def main() -> None:
         cmd_body_antigravity()
     elif mode == "extract":
         cmd_extract(sys.argv[2] if len(sys.argv) > 2 else "plain")
+    elif mode == "provider-error" and len(sys.argv) == 3:
+        cmd_provider_error(sys.argv[2])
     elif mode == "repair-line":
         cmd_repair_line()
     else:

@@ -11,8 +11,8 @@ import sys
 import time
 from typing import Optional
 
-from .payloads import PayloadError, _json, _object
-from .supervisor import _SupervisorSignal, _cleanup_process, _stop_process
+from .payloads import PayloadError, _json, _object, antigravity_rejection, effort_notice, fallback_notice, provider_error
+from .supervisor import _SupervisorSignal, _cleanup_process, _stop_process, option_value, without_option
 from .text import safe_terminal_text
 
 _ENTRY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixit-ai.py")
@@ -253,6 +253,7 @@ def _antigravity_turn(provider: dict, body: str, timeout: float, workdir: str, o
     payload = memoryview(body.encode("utf-8") + b"\n")
     deadline = time.monotonic() + timeout
     events = []
+    stdin_failed = False
     selector = selectors.DefaultSelector()
     os.set_blocking(process.stdin.fileno(), False)
     selector.register(process.stdin, selectors.EVENT_WRITE, "stdin")
@@ -269,7 +270,7 @@ def _antigravity_turn(provider: dict, body: str, timeout: float, workdir: str, o
                 raise _SupervisorSignal(signal.SIGTERM)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return _provider_failure(provider, 124)
+                return _provider_failure(provider, (process.poll() or 1) if stdin_failed else 124)
             for key, _ in selector.select(min(1, remaining)):
                 if key.data == "client":
                     try:
@@ -287,8 +288,10 @@ def _antigravity_turn(provider: dict, body: str, timeout: float, workdir: str, o
                     except BlockingIOError:
                         continue
                     except OSError:
-                        status = process.poll()
-                        return _provider_failure(provider, status if status not in (None, 0) else 1)
+                        stdin_failed = True
+                        deadline = min(deadline, time.monotonic() + 2)
+                        selector.unregister(key.fileobj)
+                        continue
                     payload = payload[written:]
                     if not payload:
                         selector.unregister(key.fileobj)
@@ -311,12 +314,14 @@ def _antigravity_turn(provider: dict, body: str, timeout: float, workdir: str, o
                     except (PayloadError, UnicodeDecodeError):
                         return _provider_failure(provider, 1, "")
                     if event.get("event") == "result":
+                        if stdin_failed and provider_error(events[-1], "antigravity") is None:
+                            return _provider_failure(provider, process.poll() or 1)
                         return _session_response(
                             0,
                             "\n".join(events) + "\n",
                             _provider_diagnostics(provider),
                         )
-        status = process.wait()
+        status = process.wait() or (1 if stdin_failed else 0)
         output = "\n".join(events)
         if provider["stdout"]:
             output += provider["stdout"].decode("utf-8", errors="replace")
@@ -325,6 +330,57 @@ def _antigravity_turn(provider: dict, body: str, timeout: float, workdir: str, o
         return _provider_failure(provider, status, output if status == 0 else "")
     finally:
         selector.close()
+
+
+def _usable_command(provider: dict, command: list) -> list:
+    model = option_value(command, "--model")
+    if model is not None and model in provider["rejected"]:
+        command = without_option(command, "--model")
+        model = None
+    if model in provider["effortless"]:
+        command = without_option(command, "--effort")
+    return command
+
+
+def _recovery_notices(provider: dict, command: list, response: dict) -> list:
+    if antigravity_rejection(response["stdout"]) == "model":
+        return []
+    notices = []
+    model = option_value(command, "--model")
+    if model is not None and model in provider["rejected"]:
+        notices.append(fallback_notice("antigravity", model))
+    effort = option_value(command, "--effort")
+    if effort is not None and "--effort" not in provider["command"]:
+        usable_model = option_value(provider["command"], "--model")
+        notices.append(effort_notice("antigravity", usable_model, effort))
+    return notices
+
+
+def _antigravity_response(provider: dict, command: list, body: str, timeout: float, workdir: str,
+                          owner: int, client: Optional[socket.socket] = None) -> dict:
+    deadline = time.monotonic() + timeout
+    remaining = timeout
+    response = None
+    for _ in range(3):
+        usable = _usable_command(provider, command)
+        if provider["command"] is not None and usable != provider["command"]:
+            _stop_provider(provider)
+            remaining = deadline - time.monotonic()
+        provider["command"] = usable
+        if response is not None and remaining <= 0:
+            return _session_response(124)
+        response = _antigravity_turn(provider, body, max(0, remaining), workdir, owner, client)
+        rejection = antigravity_rejection(response["stdout"])
+        model = option_value(usable, "--model")
+        if rejection is not None:
+            response["stderr"] = ""
+        if rejection == "model" and model is not None:
+            provider["rejected"].add(model)
+        elif rejection == "effort" and "--effort" in usable:
+            provider["effortless"].add(model)
+        else:
+            break
+    return response
 
 
 def _antigravity_worker(session_dir: str, owner: int, idle_timeout: float) -> int:
@@ -340,7 +396,11 @@ def _antigravity_worker(session_dir: str, owner: int, idle_timeout: float) -> in
         return 1
     workdir = os.path.join(session_dir, "work")
     os.makedirs(workdir, mode=0o700, exist_ok=True)
-    provider = {"process": None, "command": None, "stdout": b"", "stderr": bytearray()}
+    provider = {
+        "process": None, "command": None, "stdout": b"", "stderr": bytearray(),
+        "rejected": set(), "effortless": set(),
+    }
+    shown = set()
     handled_signals = tuple(
         sig for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
         if sig is not None
@@ -364,6 +424,7 @@ def _antigravity_worker(session_dir: str, owner: int, idle_timeout: float) -> in
                 connection, _ = server.accept()
             except socket.timeout:
                 continue
+            notices = []
             with connection:
                 connection.settimeout(5)
                 try:
@@ -381,16 +442,19 @@ def _antigravity_worker(session_dir: str, owner: int, idle_timeout: float) -> in
                         raise PayloadError("malformed Antigravity worker request")
                     if not all(isinstance(part, str) for part in command):
                         raise PayloadError("malformed Antigravity worker command")
-                    if provider["command"] is not None and command != provider["command"]:
-                        _stop_provider(provider)
-                    provider["command"] = command
-                    response = _antigravity_turn(provider, body, timeout, workdir, owner, connection)
+                    response = _antigravity_response(
+                        provider, command, body, timeout, workdir, owner, connection)
+                    notices = [notice for notice in _recovery_notices(provider, command, response)
+                               if notice not in shown]
+                    response["stderr"] = "".join(notices) + response["stderr"]
                 except _SupervisorSignal:
                     raise
                 except (OSError, PayloadError, ValueError) as exc:
                     response = _session_response(2, "", f"Antigravity worker error: {exc}\n")
                 try:
                     _send_socket_message(connection, response)
+                    if response["status"] != 130:
+                        shown.update(notices)
                 except OSError:
                     pass
             last_request = time.monotonic()
