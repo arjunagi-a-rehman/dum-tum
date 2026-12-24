@@ -225,6 +225,9 @@ class SourceTest(unittest.TestCase):
         unreadable = {
             "plain text": lambda cell: cell.replace("`", ""),
             "code tags": lambda cell: re.sub(r"`([^`]+)`", r"<code>\1</code>", cell),
+            "line breaks": lambda cell: cell.replace("`", "").replace(", ", "<br>"),
+            "code tags and line breaks": lambda cell: re.sub(r"`([^`]+)`", r"<code>\1</code>", cell).replace(", ", "<br>"),
+            "footnote": lambda cell: cell.replace("`", "").replace(",", "<sup>1</sup>"),
             "one id left plain": lambda cell: cell.replace("`", "", 2),
             "sentence": lambda cell: "Models " + cell.replace("`", "") + ".",
         }
@@ -238,6 +241,10 @@ class SourceTest(unittest.TestCase):
                                  {"gpt-soon": "unverified"})
         renamed = OPENAI.replace(soon, "The soon model family")
         self.assertEqual(statuses("openai", renamed, "gpt-live"), {"gpt-live": "unverified"})
+        both = OPENAI.replace(old, "gpt-soon and others")
+        self.assertEqual(statuses("openai", both, "gpt-soon"), {"gpt-soon": "shutting down"})
+        both = OPENAI.replace(old, "gpt-later and others")
+        self.assertEqual(statuses("openai", both, "gpt-later"), {"gpt-later": "unverified"})
         everywhere = OPENAI.replace("`", "")
         self.assertEqual(statuses("openai", everywhere, "gpt-old"), {"gpt-old": "unverified"})
 

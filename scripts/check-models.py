@@ -166,16 +166,16 @@ class TableParser(html.parser.HTMLParser):
             self.rows.append([])
         elif tag in ("td", "th"):
             self.cell = []
-        elif tag == "code" and self.cell is not None:
-            self.cell.append("`")
+        elif self.cell is not None:
+            self.cell.append("`" if tag == "code" else " ")
 
     def handle_endtag(self, tag):
         if tag in ("td", "th") and self.cell is not None:
             if self.rows:
                 self.rows[-1].append("".join(self.cell))
             self.cell = None
-        elif tag == "code" and self.cell is not None:
-            self.cell.append("`")
+        elif self.cell is not None:
+            self.cell.append("`" if tag == "code" else " ")
 
     def handle_data(self, data):
         if self.cell is not None:
@@ -202,7 +202,7 @@ def markdown_tables(text):
 
 
 def plain(cell):
-    cell = re.sub(r"<[^>]*>", "", cell)
+    cell = re.sub(r"<[^>]*>", " ", cell)
     cell = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", cell)
     return " ".join(cell.replace("*", "").split())
 
@@ -323,12 +323,9 @@ def check_openai(text, models, today):
     results = {}
     for model in models:
         matches = [judge_row(row, today) for row in rows if row.model == model]
-        if matches:
-            results[model] = worst(matches)
-        elif any(mentions(cell, model) for cell, _, _ in entries):
-            results[model] = ("unverified", "named in a deprecation row that could not be read")
-        else:
-            results[model] = ("ok", "not listed as deprecated")
+        if any(mentions(cell, model) and model not in cell_models(cell) for cell, _, _ in entries):
+            matches.append(("unverified", "named in a deprecation row that could not be read"))
+        results[model] = worst(matches) if matches else ("ok", "not listed as deprecated")
     return results
 
 
