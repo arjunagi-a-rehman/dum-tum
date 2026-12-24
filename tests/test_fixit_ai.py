@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -266,6 +267,90 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertFalse(fixit_ai.has_secrets(raw))
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_adversarial_matrix_leaks_no_part_of_the_value(self):
+        cases = (
+            "API_KEY=abc'LEAK'",
+            'API_KEY="abc"LEAK',
+            "API_KEY=abc\\ LEAK",
+            "API_KEY=$'one LEAK'",
+            'TOKEN="a\\"b LEAK"',
+            'API_KEY="unterminated LEAK',
+            'API_KEY="first\nLEAK"',
+            "alias x='API_KEY=\"cut off LEAK",
+            'docker run -e "API_KEY=two LEAK" image',
+            "don't print API_KEY='two LEAK'",
+            "PASSWORD+=LEAK",
+            "PGPASSWORD=LEAK psql",
+            "MYSQL_PWD=LEAK mysql",
+            "dbPassword=LEAK",
+            "AccountKey=LEAK;EndpointSuffix=x",
+            "deploy --auth-token LEAK",
+            "deploy --access-token=LEAK",
+            "deploy --github-token LEAK",
+            "deploy --db-password 'two LEAK'",
+            "deploy --secret-key LEAK",
+            "deploy --secret-access-key LEAK",
+            "deploy --passphrase LEAK",
+            "deploy --private-key LEAK",
+            'curl -H "Authorization: ApiKey LEAK"',
+            'curl -H "Authorization: Custom one LEAK"',
+            'curl -H "X-API-Key: one LEAK"',
+            'curl -H "PRIVATE-TOKEN: LEAK"',
+            'curl -H "Cookie: a=b; session=LEAK"',
+            '{"Authorization": "Bearer LEAK"}',
+            'curl -d "{\\"password\\":\\"LEAK\\"}"',
+            "curl -u user:LEAK https://example.com",
+            "curl --user 'user:two LEAK' https://example.com",
+            "sshpass -p LEAK ssh host",
+            "mysql -u root -pLEAK db",
+            "redis://:LEAK@host:6379",
+            "postgres://user:p/LEAK@host/db",
+            "postgres://user:p@LEAK@host/db",
+            "git clone https://LEAKLEAKLEAKLEAKLEAKLEAK@github.com/a/b",
+            "https://example.com/?a=1&access_token=LEAK",
+            "passphrase: LEAK",
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                redacted = fixit_ai.redact_secrets(raw)
+                self.assertTrue(fixit_ai.has_secrets(raw))
+                self.assertNotIn("LEAK", redacted)
+                self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+    def test_redaction_keeps_the_surrounding_command(self):
+        cases = (
+            ('curl -H "X-API-Key: a b" -d "foo" url', 'curl -H "X-API-Key: [REDACTED]" -d "foo" url'),
+            ('connect(password="abc", port=1)', 'connect(password="[REDACTED]", port=1)'),
+            ('{"token":"a","b":1}', '{"token":"[REDACTED]","b":1}'),
+            ("curl -u me:pw https://x", "curl -u me:[REDACTED] https://x"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), expected)
+
+    def test_ordinary_commands_are_not_mistaken_for_credentials(self):
+        for raw in (
+            "docker run -u 1000:1000 image",
+            'grep "password=" file.txt',
+            "ansible-playbook --private-key ~/.ssh/id_rsa site.yml",
+            "psql --no-password db",
+            "curl http://localhost:3000/@scope/pkg",
+            "git clone https://user@bitbucket.org/a/b",
+            "git clone git@github.com:a/b",
+            "PWD=/tmp OLDPWD=/tmp make",
+            "mysql -u root -p db",
+            "cd /tmp; pwd",
+            "bypass=1",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_repetitive_input_is_redacted_in_bounded_time(self):
+        started = time.monotonic()
+        for chunk in ("--a-", "A_", "curl -u ", "http://", "a://b:", "API_KEY='", "pass"):
+            fixit_ai.redact_secrets(chunk * (8000 // len(chunk)))
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_multiple_values_are_fully_redacted(self):
         raw = "API_KEY='first value' password: \"second value\" https://u:third@host/x"
