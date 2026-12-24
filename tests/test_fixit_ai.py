@@ -310,6 +310,30 @@ class TestSecretRedaction(unittest.TestCase):
             "git clone https://LEAKLEAKLEAKLEAKLEAKLEAK@github.com/a/b",
             "https://example.com/?a=1&access_token=LEAK",
             "passphrase: LEAK",
+            "https://aws:" + "p" * 2000 + "LEAK@d.example.com/simple/",
+            "https://" + "u" * 300 + ":LEAK@host/x",
+            "tool --clientsecret LEAK",
+            "tool --clientsecret 'two LEAK'",
+            "mysql -uroot--password LEAK db",
+            "a' X-API-Key: \"x' LEAK\"",
+            "a' Authorization: \"x' LEAK\"",
+            "\"Authorization: 'x' LEAK\"",
+            "postgres://u:LEAK-PGPASSWORD=tail@host/db",
+            "postgres://u:LEAKdbPassword=x@host/db",
+            "postgres://u:LEAK-cookie:x@host/db",
+            "postgres://u:LEAK-TOKEN=x@host/db",
+            "Cookie: a=b; session=LEAK",
+            "Cookie: a=b; c=d; session=LEAK; e=LEAK",
+            "Set-Cookie:session=LEAK; Path=/",
+            "Cookie: session='two LEAK'; other=LEAK",
+            '{"Cookie": "session=LEAK"}',
+            "curl -u :LEAK https://example.com",
+            "curl -su user:LEAK https://example.com",
+            "curl -u 'first last:LEAK' https://example.com",
+            "curl -u 'user:abc'LEAK https://example.com",
+            "export \"API_KEY=\"LEAK",
+            "sshpass -v -p LEAK ssh host",
+            "docker exec db mysql -uroot -pLEAK",
         )
         for raw in cases:
             with self.subTest(raw=raw):
@@ -323,6 +347,10 @@ class TestSecretRedaction(unittest.TestCase):
             ('curl -H "X-API-Key: a b" -d "foo" url', 'curl -H "X-API-Key: [REDACTED]" -d "foo" url'),
             ('connect(password="abc", port=1)', 'connect(password="[REDACTED]", port=1)'),
             ('{"token":"a","b":1}', '{"token":"[REDACTED]","b":1}'),
+            ("Cookie: a=b; c=d next", "Cookie: [REDACTED] next"),
+            ("curl -u 'me:pw' https://x", "curl -u 'me:[REDACTED]' https://x"),
+            ('f("Authorization: x", "y")', 'f("Authorization: [REDACTED]", "y")'),
+            ("a' X-API-Key: \"x' y\" z", "a' X-API-Key: \"[REDACTED]\" z"),
             ("curl -u me:pw https://x", "curl -u me:[REDACTED] https://x"),
         )
         for raw, expected in cases:
@@ -342,13 +370,21 @@ class TestSecretRedaction(unittest.TestCase):
             "mysql -u root -p db",
             "cd /tmp; pwd",
             "bypass=1",
+            "docker run --name mysql -p3306:3306 -d mysql:8",
+            "docker run --name mysql -p127.0.0.1:3306:3306 -d mysql:8",
+            "mysql -h db -P3306",
+            "npm run cookie:clear",
+            "https://example.com:443?next=/@scope/pkg",
+            "http://localhost:$PORT/@scope/pkg",
+            "tool --private-key keys/id.pem",
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
 
     def test_repetitive_input_is_redacted_in_bounded_time(self):
         started = time.monotonic()
-        for chunk in ("--a-", "A_", "curl -u ", "http://", "a://b:", "API_KEY='", "pass"):
+        for chunk in ("--a-", "A_", "curl -u ", "http://", "a://b:", "API_KEY='", "pass",
+                      "Cookie:a=b;", "a://", "--password-"):
             fixit_ai.redact_secrets(chunk * (8000 // len(chunk)))
         self.assertLess(time.monotonic() - started, 10)
 
