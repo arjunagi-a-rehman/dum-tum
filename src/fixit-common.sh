@@ -437,7 +437,7 @@ _fx_ai_openrouter() {  # $* = intent
 }
 
 _fx_ai_openai() {  # $* = intent
-  local model="${FX_MODEL:-gpt-4o-mini}"
+  local model="${FX_MODEL:-gpt-6-luna}"
   local sys_p user_p body
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
