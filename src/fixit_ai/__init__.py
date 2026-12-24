@@ -6,7 +6,7 @@ from .cli import main
 from .context import PROJECT_MARKERS, cmd_payload, cmd_proj, proj_hints
 from .helptext import cmd_help_options
 from .opencode import cmd_opencode_config_deny
-from .payloads import PARSERS, PayloadError, cmd_extract, parse_payload
+from .payloads import PARSERS, PayloadError, antigravity_rejection, cmd_extract, cmd_provider_error, model_unavailable, parse_payload
 from .rcfile import cmd_rc_value, rc_export_value
 from .repair import cmd_repair_line, repair_failed_line
 from .secrets import cmd_secrets_detect, cmd_secrets_redact, has_secrets, redact_secrets

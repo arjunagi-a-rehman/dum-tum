@@ -4,7 +4,9 @@ import signal
 import subprocess
 import sys
 import time
+from typing import Optional
 
+from .payloads import fallback_notice, model_unavailable
 from .text import safe_terminal_text
 
 _PIPE_GRACE = 0.5
@@ -117,17 +119,18 @@ def _stop_leftover_group(process: subprocess.Popen) -> None:
         time.sleep(0.02)
 
 
-def _wait_for_provider(process: subprocess.Popen, seconds: float) -> tuple:
+def _wait_for_provider(process: subprocess.Popen, seconds: float, data: Optional[bytes] = None) -> tuple:
     deadline = time.monotonic() + seconds
     exited = None
     while True:
         now = time.monotonic()
         limit = deadline if exited is None else exited + _PIPE_GRACE
         try:
-            output = process.communicate(timeout=max(0, min(0.1, limit - now)))
+            output = process.communicate(data, timeout=max(0, min(0.1, limit - now)))
             _stop_leftover_group(process)
             return output
         except subprocess.TimeoutExpired:
+            data = None
             if exited is None and process.poll() is not None:
                 exited = time.monotonic()
             elif time.monotonic() >= limit:
@@ -176,8 +179,23 @@ class _SupervisorSignal(Exception):
         self.signum = signum
 
 
-def run_with_timeout(seconds: float, command: list) -> int:
-    child_stdin = subprocess.DEVNULL if sys.stdin.isatty() else sys.stdin.buffer
+def option_value(command: list, option: str) -> Optional[str]:
+    index = command.index(option) + 1 if option in command else len(command)
+    return command[index] if index < len(command) else None
+
+
+def without_option(command: list, option: str) -> list:
+    if option not in command:
+        return command
+    index = command.index(option)
+    return command[:index] + command[index + 2:]
+
+
+def _run_captured(seconds: float, command: list, data: Optional[bytes] = None) -> tuple:
+    if data is not None:
+        child_stdin = subprocess.PIPE
+    else:
+        child_stdin = subprocess.DEVNULL if sys.stdin.isatty() else sys.stdin.buffer
     try:
         process = subprocess.Popen(
             command,
@@ -187,11 +205,9 @@ def run_with_timeout(seconds: float, command: list) -> int:
             start_new_session=True,
         )
     except FileNotFoundError:
-        sys.stderr.write(f"{command[0]}: command not found\n")
-        return 127
+        return 127, b"", f"{command[0]}: command not found\n".encode()
     except PermissionError:
-        sys.stderr.write(f"{command[0]}: permission denied\n")
-        return 126
+        return 126, b"", f"{command[0]}: permission denied\n".encode()
 
     handled_signals = tuple(
         sig for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGHUP", None), getattr(signal, "SIGINT", None))
@@ -208,14 +224,13 @@ def run_with_timeout(seconds: float, command: list) -> int:
         for sig in handled_signals:
             signal.signal(sig, forward_signal)
         try:
-            stdout, stderr = _wait_for_provider(process, seconds)
+            stdout, stderr = _wait_for_provider(process, seconds, data)
         except subprocess.TimeoutExpired:
             stdout, stderr = _stop_process(process)
-            _write_process_output(stdout, stderr)
-            return 124
+            return 124, stdout, stderr
     except _SupervisorSignal as exc:
         _cleanup_process(process, exc.signum)
-        return 128 + exc.signum
+        return 128 + exc.signum, b"", b""
     except BaseException:
         _cleanup_process(process)
         raise
@@ -223,11 +238,31 @@ def run_with_timeout(seconds: float, command: list) -> int:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
 
+    return process.returncode if process.returncode >= 0 else 128 - process.returncode, stdout, stderr
+
+
+def run_with_timeout(seconds: float, command: list) -> int:
+    status, stdout, stderr = _run_captured(seconds, command)
     _write_process_output(stdout, stderr)
-    return process.returncode if process.returncode >= 0 else 128 - process.returncode
+    return status
 
 
-def cmd_timeout(args: list) -> int:
+def run_with_model_fallback(provider: str, seconds: float, command: list) -> int:
+    deadline = time.monotonic() + seconds
+    data = b"" if sys.stdin.isatty() else sys.stdin.buffer.read()
+    status, stdout, stderr = _run_captured(seconds, command, data)
+    model = option_value(command, "--model")
+    if (model is not None and status < 124
+            and model_unavailable(stdout.decode(errors="replace"), provider)):
+        remaining = max(0, deadline - time.monotonic())
+        status, stdout, stderr = _run_captured(remaining, without_option(command, "--model"), data)
+        if status < 128 and not model_unavailable(stdout.decode(errors="replace"), provider):
+            stderr = fallback_notice(provider, model).encode() + stderr
+    _write_process_output(stdout, stderr)
+    return status
+
+
+def cmd_timeout(args: list, provider: str = "") -> int:
     if len(args) < 2:
         sys.stderr.write("usage: fixit-ai.py timeout SECS CMD [ARG ...]\n")
         return 2
@@ -239,4 +274,6 @@ def cmd_timeout(args: list) -> int:
     if not math.isfinite(seconds) or seconds < 0:
         sys.stderr.write(f"invalid timeout: {args[0]}\n")
         return 2
+    if provider:
+        return run_with_model_fallback(provider, seconds, args[1:])
     return run_with_timeout(seconds, args[1:])

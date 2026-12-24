@@ -141,6 +141,8 @@ To avoid Antigravity's startup cost on every prompt, dum-tum reuses one `agy` st
 
 OpenCode passes its prompt as a CLI argument, which may be visible to other local users in the process table. Claude and Antigravity send prompts through stdin.
 
+OpenAI requests always use `max_completion_tokens`, which OpenAI documents as the replacement for the deprecated `max_tokens`; reasoning models can reject the old name. OpenRouter requests keep `max_tokens`.
+
 Antigravity readiness checks inspect CLI capabilities without sending a model prompt. Authentication and transport errors are reported by the actual AI request.
 
 What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project script or Make target names, bounded aliases, and the task or failed input. Context is encoded as JSON data, and the exact redacted payload is shown before you approve sending it. Existing commands such as `find`, `open`, and `type` are left to the shell. Failed commands matching a known secret pattern are not sent; matching values in other context are redacted. Detection is heuristic: novel, obfuscated, fragmented, or unlabeled secrets may not be recognized, and filenames, aliases, command arguments, and natural-language prompts can still be sensitive. Do not include secrets in data you allow AI mode to send.
@@ -152,7 +154,7 @@ What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `FX_PROVIDER` | `openrouter` | `openrouter` · `openai` · `anthropic` · `gemini` · `opencode` · `claude` · `antigravity` (warned) · `none`; legacy `codex` is refused |
-| `FX_MODEL` | provider default | model id |
+| `FX_MODEL` | provider default (`gpt-6-luna` for `openai`) | model id |
 | `FX_VARIANT` | model default | reasoning effort (`low`/`medium`/`high`) |
 | `FX_AI_TIMEOUT` | `90` | seconds before a CLI backend call and its descendants are killed |
 | `FX_AI_ON_FAIL` | `0` | offer AI help for eligible failures; requires request approval |
@@ -166,6 +168,10 @@ What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project
 export FX_PROVIDER="opencode"
 export FX_MODEL="anthropic/claude-sonnet-4"
 ```
+
+### Retired models
+
+Providers retire models over time. When the model in `FX_MODEL` no longer exists, Antigravity and Claude Code retry within the same time limit using that CLI's own default model, and dum-tum tells you so. OpenCode and the HTTP providers never switch models, because that could change the cost or which vendor receives your prompt; they print what to change instead. Quota, authentication, network, and timeout errors never cause a switch.
 
 ---
 
@@ -196,8 +202,11 @@ Enter pressed
 | Nothing happens in bash | bash 3.2 is too old — `brew install bash`, or use zsh |
 | `where is …` runs builtin `where` | update to latest — needs the accept-line hook |
 | `…resolving` then timeout | check network/VPN and provider auth; try another `FX_MODEL` |
+| OpenAI reports the model does not exist | the saved model was retired (`gpt-5-mini` in December 2026; `gpt-4o` and `gpt-4o-mini` on January 14, 2027) — run `npx dum-tum@latest --provider openai --model gpt-6-luna` |
+| `the model used its whole token limit` | hidden reasoning counts toward the limit — choose a model that reasons less |
 | Old behavior after update | restart the loaded shell with `exec zsh` or `exec bash` |
 | Suggestion appears but Enter does not run it | update with `npx dum-tum@latest`, then run `exec zsh` or `exec bash` |
+| `… is no longer available` or `… is unavailable` | the provider retired the model in `FX_MODEL`, or your account can't use it; remove that line from your rc file or set a current model ([details](#retired-models)) |
 | `opencode`/`claude`/`codex`/`agy` not found | install the CLI and ensure it's on `PATH`, or switch to OpenRouter |
 
 Quick diagnostic:

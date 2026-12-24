@@ -380,7 +380,7 @@ _fx_ai_ready() {
 }
 
 _fx_ai_extract() {  # $1=provider output kind; stdin -> one command on stdout
-  FX_COMMAND_NAMES="$(_fx_all_commands)" python3 "$_FX_AI_PY" extract "$1"
+  FX_COMMAND_NAMES="$(_fx_all_commands)" FX_MODEL="${FX_MODEL:-}" python3 "$_FX_AI_PY" extract "$1"
 }
 
 _fx_curl_config_header() {
@@ -401,6 +401,8 @@ _fx_transport_extract() {
   if (( rc == 0 )); then
     _fx_ai_extract "$kind" <"$output"
     rc=$?
+  else
+    FX_MODEL="${FX_MODEL:-}" python3 "$_FX_AI_PY" provider-error "$kind" <"$output"
   fi
   rm -f "$output"
   return "$rc"
@@ -431,18 +433,18 @@ _fx_ai_openrouter() {  # $* = intent
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
   body=$(FX_SYS="$sys_p" FX_USER="$user_p" FX_MODEL="$model" python3 "$_FX_AI_PY" body-openrouter)
-  _fx_transport_extract chat _fx_ai_http "$body" \
+  FX_REQUEST_MODEL="$model" _fx_transport_extract chat _fx_ai_http "$body" \
     https://openrouter.ai/api/v1/chat/completions \
     "Authorization: Bearer $OPENROUTER_API_KEY"
 }
 
 _fx_ai_openai() {  # $* = intent
-  local model="${FX_MODEL:-gpt-4o-mini}"
+  local model="${FX_MODEL:-gpt-6-luna}"
   local sys_p user_p body
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
   body=$(FX_SYS="$sys_p" FX_USER="$user_p" FX_MODEL="$model" python3 "$_FX_AI_PY" body-openai)
-  _fx_transport_extract chat _fx_ai_http "$body" \
+  FX_REQUEST_MODEL="$model" _fx_transport_extract chat _fx_ai_http "$body" \
     https://api.openai.com/v1/chat/completions \
     "Authorization: Bearer $OPENAI_API_KEY"
 }
@@ -453,7 +455,7 @@ _fx_ai_anthropic() {  # $* = intent
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
   body=$(FX_SYS="$sys_p" FX_USER="$user_p" FX_MODEL="$model" python3 "$_FX_AI_PY" body-anthropic)
-  _fx_transport_extract anthropic _fx_ai_http "$body" \
+  FX_REQUEST_MODEL="$model" _fx_transport_extract anthropic _fx_ai_http "$body" \
     https://api.anthropic.com/v1/messages \
     "x-api-key: $ANTHROPIC_API_KEY" "anthropic-version: 2023-06-01"
 }
@@ -465,7 +467,7 @@ _fx_ai_gemini() {  # $* = intent
   user_p="$(_fx_ai_user_payload "$@")"
   body=$(FX_SYS="$sys_p" FX_USER="$user_p" python3 "$_FX_AI_PY" body-gemini)
   key="${GEMINI_API_KEY:-$GOOGLE_API_KEY}"
-  _fx_transport_extract gemini _fx_ai_http "$body" \
+  FX_REQUEST_MODEL="$model" _fx_transport_extract gemini _fx_ai_http "$body" \
     "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent" \
     "x-goog-api-key: $key"
 }
@@ -476,6 +478,13 @@ _fx_timeout() {  # $1=seconds, $2...=cmd
   executable="$(_fx_provider_executable "$1")" || return 127
   shift
   python3 "$_FX_AI_PY" timeout "$secs" "$executable" "$@"
+}
+
+_fx_claude_timeout() {  # $1=seconds, $2...=claude args; retries once without a retired --model
+  local secs="$1"; shift
+  local executable
+  executable="$(_fx_provider_executable claude)" || return 127
+  python3 "$_FX_AI_PY" claude-timeout "$secs" "$executable" "$@"
 }
 
 _fx_opencode_confinement_supported() {
@@ -508,7 +517,7 @@ _fx_ai_opencode() {  # $* = intent
     _fx_opencode_confinement_supported || { _fx_confinement_error opencode; exit 126; }
     OPENCODE_CONFIG_CONTENT="$deny_config" _fx_transport_extract opencode \
       _fx_timeout "${FX_AI_TIMEOUT:-90}" opencode run --pure \
-        "${margs[@]}" --format json -- "$prompt"
+        ${margs[@]+"${margs[@]}"} --format json -- "$prompt"
   )" || rc=$?
   rm -rf "$run_dir"
   (( rc == 0 )) || return "$rc"
@@ -541,11 +550,11 @@ _fx_ai_claude() {  # $* = intent
     cd "$run_dir" || exit 1
     _fx_claude_confinement_supported || { _fx_confinement_error claude; exit 126; }
     printf '%s' "$prompt" | _fx_transport_extract claude \
-      _fx_timeout "${FX_AI_TIMEOUT:-90}" claude -p \
+      _fx_claude_timeout "${FX_AI_TIMEOUT:-90}" -p \
         --output-format json --max-turns 1 --tools "" \
         --permission-mode plan --safe-mode --disable-slash-commands \
         --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
-        --no-session-persistence "${margs[@]}"
+        --no-session-persistence ${margs[@]+"${margs[@]}"}
   )" || rc=$?
   rm -rf "$run_dir"
   (( rc == 0 )) || return "$rc"
