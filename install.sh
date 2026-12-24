@@ -1347,8 +1347,12 @@ reconcile_saved_model() {
     saved_provider="$(read_managed_value "$rc" FX_PROVIDER 2>/dev/null)" || continue
     saved_provider="$(normalize_provider "$saved_provider")"
     if [[ "$saved_provider" == "$PROVIDER" ]]; then
-      saved_rc="$rc"
-      break
+      if managed_note_line "$rc" "$MODEL_CHOSEN_NOTE" >/dev/null; then
+        saved_rc="$rc"
+        break
+      fi
+      saved_rc="${saved_rc:-$rc}"
+      continue
     fi
     other_provider="$saved_provider"
   done

@@ -2,10 +2,12 @@
 """Unit tests for src/fixit-ai.py (stdlib only — run: python3 -m unittest)."""
 
 import importlib.util
+import io
 import json
 import os
 import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parent.parent / "src" / "fixit-ai.py"
@@ -535,6 +537,27 @@ class TestParsePayload(unittest.TestCase):
             ]}}]
         })
         self.assertEqual(fixit_ai.parse_payload(body, "chat"), "")
+
+    def test_reasoning_that_exhausts_the_token_limit_is_reported(self):
+        for content in (None, ""):
+            with self.subTest(content=content):
+                raw = json.dumps({"choices": [
+                    {"finish_reason": "length", "message": {"content": content}},
+                ]})
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertEqual(fixit_ai.parse_payload(raw, "chat"), "")
+                self.assertIn("token limit", stderr.getvalue())
+
+    def test_unsupported_parameter_error_is_reported(self):
+        raw = json.dumps({"error": {
+            "message": "Unsupported parameter: 'max_tokens' is not supported with this model.",
+            "code": "unsupported_parameter",
+        }})
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertEqual(fixit_ai.parse_payload(raw, "chat"), "")
+        self.assertIn("Unsupported parameter: 'max_tokens'", stderr.getvalue())
 
     def test_choices_missing_message(self):
         body = json.dumps({"choices": [{}]})

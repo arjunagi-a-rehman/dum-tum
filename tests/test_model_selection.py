@@ -318,6 +318,18 @@ _fx_transport_extract() { printf '%s\\n%s\\n' "$3" "$4"; }
         self.install(shell="bash", env=self.env("openai", FX_PROVIDER="openai", FX_MODEL="gpt-4o-mini"))
         self.assertIsNone(self.saved_model(bashrc))
 
+    def test_model_chosen_in_one_rc_file_survives_a_stale_default_in_the_other(self):
+        bashrc = self.home / ".bashrc"
+        for chosen_rc, stale_rc, shell in ((bashrc, self.rc, "bash"), (self.rc, bashrc, "zsh")):
+            with self.subTest(shell=shell):
+                bashrc.unlink(missing_ok=True)
+                self.rc.unlink(missing_ok=True)
+                self.save("openai", "gpt-4o-mini", rc=stale_rc)
+                self.install("--provider", "openai", "--model", "gpt-4o-mini", shell=shell, env=self.env("openai"))
+                output = self.install(shell=shell, env=self.env("openai"))
+                self.assertEqual(self.saved_model(chosen_rc), "gpt-4o-mini")
+                self.assertIn(f"Keeping existing FX_MODEL from {chosen_rc}", output)
+
     def test_saved_model_is_not_carried_to_another_provider(self):
         self.save("antigravity", "gemini-3.8-flash-low")
         output = self.install("--provider", "openai", env=self.env(

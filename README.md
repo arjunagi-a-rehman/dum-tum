@@ -141,6 +141,8 @@ To avoid Antigravity's startup cost on every prompt, dum-tum reuses one `agy` st
 
 OpenCode passes its prompt as a CLI argument, which may be visible to other local users in the process table. Claude and Antigravity send prompts through stdin.
 
+OpenAI requests always use `max_completion_tokens`, which OpenAI documents as the replacement for the deprecated `max_tokens`; reasoning models can reject the old name. OpenRouter requests keep `max_tokens`.
+
 Antigravity readiness checks inspect CLI capabilities without sending a model prompt. Authentication and transport errors are reported by the actual AI request.
 
 What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project script or Make target names, bounded aliases, and the task or failed input. Context is encoded as JSON data, and the exact redacted payload is shown before you approve sending it. Existing commands such as `find`, `open`, and `type` are left to the shell. Failed commands matching a known secret pattern are not sent; matching values in other context are redacted. Detection is heuristic: novel, obfuscated, fragmented, or unlabeled secrets may not be recognized, and filenames, aliases, command arguments, and natural-language prompts can still be sensitive. Do not include secrets in data you allow AI mode to send.
@@ -210,6 +212,7 @@ Enter pressed
 | Nothing happens in bash | bash 3.2 is too old — `brew install bash`, or use zsh |
 | `where is …` runs builtin `where` | update to latest — needs the accept-line hook |
 | `…resolving` then timeout | check network/VPN and provider auth; try another `FX_MODEL` |
+| `the model used its whole token limit` | hidden reasoning counts toward the limit — choose a model that reasons less |
 | Old behavior after update | restart the loaded shell with `exec zsh` or `exec bash` |
 | Suggestion appears but Enter does not run it | update with `npx dum-tum@latest`, then run `exec zsh` or `exec bash` |
 | `… is no longer available` or `… is unavailable` | the provider retired the model in `FX_MODEL`, or your account can't use it; remove that line from your rc file or set a current model ([details](#retired-models)) |

@@ -486,6 +486,53 @@ printf '%s|%s' "$API_KEY" "$API_KEY_PROVIDER"
                 expected[selected_command] = 1
                 self.assertEqual(self.invocation_counts(), expected)
 
+    def test_explicit_provider_never_executes_another_provider_cli(self):
+        stub_dir = self.base / "logging-stubs"
+        stub_dir.mkdir()
+        log = self.base / "executed"
+        for name in ("opencode", "claude", "codex", "agy", "curl"):
+            stub = stub_dir / name
+            stub.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"${0##*/}\" >> \"$DUM_TUM_EXEC_LOG\"\nexit 1\n"
+            )
+            stub.chmod(0o755)
+        env = self.env(
+            PATH=f"{stub_dir}:/usr/bin:/bin",
+            DUM_TUM_EXEC_LOG=str(log),
+            OPENROUTER_API_KEY="router-value",
+            OPENAI_API_KEY="openai-value",
+            ANTHROPIC_API_KEY="anthropic-value",
+            GEMINI_API_KEY="gemini-value",
+        )
+        expected = {
+            "none": set(),
+            "openrouter": {"curl"},
+            "openai": {"curl"},
+            "anthropic": {"curl"},
+            "gemini": {"curl"},
+            "opencode": {"opencode"},
+            "claude": {"claude"},
+            "codex": set(),
+            "antigravity": {"agy"},
+        }
+        for provider, allowed in expected.items():
+            with self.subTest(provider=provider):
+                log.unlink(missing_ok=True)
+                result = subprocess.run(
+                    [
+                        "/bin/bash", str(INSTALLER), "--yes", "--skip-deps",
+                        "--provider", provider, "--shell", "zsh",
+                    ],
+                    cwd=ROOT,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                executed = set(log.read_text().split()) if log.exists() else set()
+                self.assertEqual(executed, allowed, result.stdout + result.stderr)
+
     def test_noninteractive_confinement_failure_is_visible_and_not_persisted(self):
         stub_dir = self.provider_stubs()
         env = self.env(
