@@ -2,10 +2,13 @@ import json
 import os
 import sys
 
+MAX_OUTPUT_TOKENS = 4096
+
+
 def _chat_body(token_field: str) -> dict:
     return {
         "model": os.environ["FX_MODEL"],
-        token_field: 800,
+        token_field: MAX_OUTPUT_TOKENS,
         "messages": [
             {"role": "system", "content": os.environ["FX_SYS"]},
             {"role": "user", "content": os.environ["FX_USER"]},
@@ -24,7 +27,7 @@ def cmd_body_openai() -> None:
 def cmd_body_anthropic() -> None:
     print(json.dumps({
         "model": os.environ["FX_MODEL"],
-        "max_tokens": 800,
+        "max_tokens": MAX_OUTPUT_TOKENS,
         "system": os.environ["FX_SYS"],
         "messages": [
             {"role": "user", "content": os.environ["FX_USER"]},

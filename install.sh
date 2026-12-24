@@ -4,7 +4,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/arjunagi-a-rehman/dum-tum/main/install.sh | bash
 #   npx github:arjunagi-a-rehman/dum-tum
 #   ./install.sh
-#   ./install.sh --provider opencode --model anthropic/claude-sonnet-4
+#   ./install.sh --provider opencode --model anthropic/claude-sonnet-5-6
 #   ./install.sh --uninstall
 set -euo pipefail
 
@@ -65,6 +65,12 @@ HAVE_OPENCODE=0
 HAVE_CLAUDE=0
 HAVE_CODEX=0
 HAVE_ANTIGRAVITY=0
+LISTED_PROVIDER=""
+LISTED_MODELS=""
+LISTED_NAMES=""
+REMOVED_MODEL=""
+MODEL_CHOSEN_NOTE='# FX_MODEL was chosen by you, so reinstalling keeps it'
+REMOVED_MODEL_NOTE='# removed by the installer: FX_MODEL='
 SHELL_CHOICE=""
 DO_ZSH=0
 DO_BASH=0
@@ -105,7 +111,7 @@ Usage:
 
 Options:
   --provider NAME   openrouter | openai | anthropic | gemini | opencode | claude | codex | antigravity | none
-  --model ID        Model id for the chosen provider
+  --model ID        Pin a model id for the chosen provider (default: unset, follow the provider default)
   --variant LEVEL   Reasoning effort (CLI providers: low|medium|high|...)
   --shell NAME      zsh | bash | both (default: your login shell, else both)
   --yes, -y         Non-interactive where possible
@@ -342,6 +348,18 @@ managed_assignment_line() {
   ' "$target"
 }
 
+managed_note_line() {
+  local rc_file="$1" prefix="$2" target
+  target="$(resolve_rc_file "$rc_file" 2>/dev/null)" || return 1
+  [[ -f "$target" ]] || return 1
+  awk -v begin="$MARKER_BEGIN" -v end="$MARKER_END" -v prefix="$prefix" '
+    $0 == begin { inside=1; next }
+    $0 == end { inside=0; next }
+    inside && index($0, prefix) == 1 { value=$0; found=1 }
+    END { if (found) print value; else exit 1 }
+  ' "$target"
+}
+
 read_managed_value() {
   local rc_file="$1" var="$2" line
   line="$(managed_assignment_line "$rc_file" "$var")" || return 1
@@ -410,7 +428,6 @@ load_existing_config() {
   if [[ -n "$authoritative_rc" && "$MODEL_FROM_CLI" -eq 0 && "$MODEL_FROM_ENV" -eq 0 && -z "$MODEL" ]] && \
      candidate="$(read_managed_value "$authoritative_rc" FX_MODEL)"; then
     MODEL="$candidate"
-    info "Keeping existing FX_MODEL from $authoritative_rc"
   fi
   if [[ -n "$authoritative_rc" && "$VARIANT_FROM_CLI" -eq 0 && "$VARIANT_FROM_ENV" -eq 0 && -z "$VARIANT" ]] && \
      candidate="$(read_managed_value "$authoritative_rc" FX_VARIANT)"; then
@@ -1252,6 +1269,132 @@ maybe_ask_key() {
 }
 
 # ---------- model selection ----------
+suggested_models() {
+  case "${1:-}" in
+    openrouter)
+      printf '%s\n' \
+        'deepseek/deepseek-v4-flash' \
+        'openai/gpt-6-luna' \
+        '~google/gemini-flash-latest' \
+        '~anthropic/claude-sonnet-latest'
+      ;;
+    openai)
+      printf '%s\n' 'gpt-6-luna' 'gpt-6.1-terra'
+      ;;
+    anthropic)
+      printf '%s\n' 'claude-sonnet-5-6' 'claude-haiku-5-5' 'claude-opus-5-6'
+      ;;
+    gemini)
+      printf '%s\n' 'gemini-flash-latest' 'gemini-3.8-flash' 'gemini-3.5-flash-lite'
+      ;;
+  esac
+}
+
+previously_shipped_defaults() {
+  case "${1:-}" in
+    openrouter) printf '%s\n' 'deepseek/deepseek-v4-flash' ;;
+    openai)     printf '%s\n' 'gpt-4o-mini' ;;
+    anthropic)  printf '%s\n' 'claude-sonnet-4-5' ;;
+    gemini)     printf '%s\n' 'gemini-2.5-flash' ;;
+  esac
+}
+
+default_model_label() {
+  case "$PROVIDER" in
+    opencode)    echo "OpenCode default" ;;
+    claude)      echo "Claude Code default" ;;
+    codex)       echo "Codex CLI default" ;;
+    antigravity) echo "Antigravity CLI default" ;;
+    *)           echo "dum-tum default" ;;
+  esac
+}
+
+load_provider_models() {
+  local cli raw
+  [[ "$LISTED_PROVIDER" != "$PROVIDER" ]] || return 0
+  LISTED_PROVIDER="$PROVIDER"
+  LISTED_MODELS=""
+  LISTED_NAMES=""
+  [[ "$SKIP_AI_TEST" -eq 0 ]] || return 0
+  case "$PROVIDER" in
+    opencode)    cli=opencode ;;
+    antigravity) cli=agy ;;
+    *) return 0 ;;
+  esac
+  raw="$(python3 "$TX_STAGE/fixit-ai.py" timeout "${FX_AI_READY_TIMEOUT:-20}" \
+    "$cli" models 2>/dev/null </dev/null)" || return 0
+  LISTED_MODELS="$(printf '%s\n' "$raw" | awk -F '\t' -v provider="$PROVIDER" '
+    {
+      id=$1
+      gsub(/^[ \r]+|[ \r]+$/, "", id)
+      sub(/^.*\r/, "", id)
+      if (id !~ /^[A-Za-z0-9~][^ ]*$/ || id ~ /[.:]$/) next
+      if (provider == "opencode" && id !~ /\//) next
+      print id
+    }
+  ')"
+  LISTED_NAMES="$(printf '%s\n' "$raw" | awk -F '\t' '
+    NF > 1 { gsub(/^[ \r]+|[ \r]+$/, "", $2); if ($2 != "") print $2 }
+  ')"
+}
+
+reconcile_saved_model() {
+  local rc candidate saved_provider saved_rc="" other_provider=""
+  [[ "$MODEL_FROM_CLI" -eq 0 && -n "$MODEL" ]] || return 0
+  for rc in "$ZSHRC" "$BASHRC"; do
+    candidate="$(read_managed_value "$rc" FX_MODEL 2>/dev/null)" || continue
+    [[ "$candidate" == "$MODEL" ]] || continue
+    saved_provider="$(read_managed_value "$rc" FX_PROVIDER 2>/dev/null)" || continue
+    saved_provider="$(normalize_provider "$saved_provider")"
+    if [[ "$saved_provider" == "$PROVIDER" ]]; then
+      saved_rc="$rc"
+      break
+    fi
+    other_provider="$saved_provider"
+  done
+
+  if [[ -z "$saved_rc" ]]; then
+    for rc in "$ZSHRC" "$BASHRC"; do
+      if [[ "$(managed_note_line "$rc" "$REMOVED_MODEL_NOTE")" == "$REMOVED_MODEL_NOTE$(shell_quote "$MODEL")" ]]; then
+        info "Ignoring FX_MODEL=$MODEL from this shell: an earlier install removed it (pin it with --model)"
+        REMOVED_MODEL="$MODEL"
+        MODEL=""
+        return 0
+      fi
+    done
+    if [[ -n "$other_provider" ]]; then
+      info "Not reusing FX_MODEL=$MODEL: it was saved for $other_provider, not $PROVIDER"
+      REMOVED_MODEL="$MODEL"
+      MODEL=""
+    fi
+    return 0
+  fi
+
+  if ! managed_note_line "$saved_rc" "$MODEL_CHOSEN_NOTE" >/dev/null && \
+     grep -qxF -- "$MODEL" <<<"$(previously_shipped_defaults "$PROVIDER")"; then
+    info "Removing saved FX_MODEL=$MODEL: an earlier installer wrote it as the default; now following the current default"
+    REMOVED_MODEL="$MODEL"
+    MODEL=""
+    return 0
+  fi
+
+  case "$PROVIDER" in
+    antigravity|opencode)
+      load_provider_models
+      if [[ -n "$LISTED_MODELS" ]] && ! grep -qxF -- "$MODEL" <<<"$LISTED_MODELS"$'\n'"$LISTED_NAMES"; then
+        if [[ "$PROVIDER" == antigravity ]]; then
+          warn "Removing saved FX_MODEL=$MODEL: 'agy models' no longer lists it; using the Antigravity CLI default (pin another with --model)"
+          REMOVED_MODEL="$MODEL"
+          MODEL=""
+          return 0
+        fi
+        warn "Saved FX_MODEL=$MODEL is not listed by 'opencode models'; keeping it (change it with --model)"
+      fi
+      ;;
+  esac
+  info "Keeping existing FX_MODEL from $saved_rc"
+}
+
 select_model() {
   [[ "$PROVIDER" == "none" ]] && { MODEL=""; return 0; }
 
@@ -1261,114 +1404,42 @@ select_model() {
     return 0
   fi
 
+  reconcile_saved_model
+  local default_label
+  default_label="$(default_model_label)"
+
   if ! is_interactive; then
-    if [[ -z "$MODEL" ]]; then
-      case "$PROVIDER" in
-        openrouter) MODEL="deepseek/deepseek-v4-flash" ;;
-        openai)     MODEL="gpt-4o-mini" ;;
-        anthropic)  MODEL="claude-sonnet-4-5" ;;
-        gemini)     MODEL="gemini-2.5-flash" ;;
-        opencode|claude|codex|antigravity) MODEL="" ;;
-      esac
-    fi
-    [[ -n "$MODEL" ]] && ok "Model: $MODEL" || ok "Model: (provider default)"
+    ok "Model: ${MODEL:-"($default_label)"}"
     return 0
   fi
 
-  # Interactive: always ask; pre-select env/previous model when listed
-  local hint="$MODEL"
+  # Interactive: always ask; pre-select env/previous model
+  local hint="$MODEL" listed="" custom_label="Model id"
+  local m choice custom i=2 default=1 max
+  local -a models=()
   MODEL=""
 
   echo ""
   info "Choose model for $PROVIDER"
-  local -a models=()
-  local i=1 choice custom default=1
-
   case "$PROVIDER" in
-    openrouter)
-      models=(
-        "deepseek/deepseek-v4-flash"
-        "openai/gpt-4o-mini"
-        "google/gemini-2.5-flash"
-        "anthropic/claude-sonnet-4"
-      )
-      ;;
-    openai)
-      models=(
-        "gpt-4o-mini"
-        "gpt-4o"
-        "gpt-5-mini"
-      )
-      ;;
-    anthropic)
-      models=(
-        "claude-sonnet-4-5"
-        "claude-haiku-4-5"
-        "claude-opus-4-1"
-      )
-      ;;
-    gemini)
-      models=(
-        "gemini-2.5-flash"
-        "gemini-2.5-flash-lite"
-        "gemini-2.5-pro"
-      )
+    openrouter|openai|anthropic|gemini)
+      listed="$(suggested_models "$PROVIDER")"
       ;;
     opencode)
-      local listed=""
-      if [[ "$SKIP_AI_TEST" -eq 0 ]]; then
-        listed="$(opencode models 2>/dev/null || true)"
-      fi
-      if [[ -n "$listed" ]]; then
-        while IFS= read -r line; do
-          line="$(echo "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-          [[ -z "$line" ]] && continue
-          local tok
-          tok="$(echo "$line" | awk '{print $1}')"
-          [[ "$tok" == */* ]] && models+=("$tok")
-        done <<<"$listed"
-      fi
-      if [[ ${#models[@]} -eq 0 ]]; then
-        models=(
-          "opencode/big-pickle"
-          "opencode-go/deepseek-v4-flash"
-          "anthropic/claude-sonnet-4"
-          "openai/gpt-4o-mini"
-        )
-      fi
+      load_provider_models
+      listed="$LISTED_MODELS"
+      [[ -n "$listed" ]] || listed="$(printf '%s\n' \
+        'opencode/big-pickle' \
+        'opencode-go/deepseek-v4.1-flash' \
+        'anthropic/claude-sonnet-5-6' \
+        'openai/gpt-6-luna')"
       ;;
     claude)
-      # No model-list command in the CLI; offer common aliases + default
-      models=("sonnet" "opus" "haiku")
-      printf "  [1] (Claude Code default — recommended)\n"
-      i=2
-      for m in "${models[@]}"; do
-        printf "  [%d] %s\n" "$i" "$m"
-        [[ -n "$hint" && "$m" == "$hint" ]] && default=$i
-        i=$((i+1))
-      done
-      printf "  [%d] Custom model id…\n" "$i"
-      local max=$i
-      [[ -n "$hint" ]] && echo "  (current shell/env default: $hint)"
-      printf "Select [1-%d] (default %d): " "$max" "$default"
-      read_tty choice
-      choice="${choice:-$default}"
-      if [[ "$choice" == "1" ]]; then
-        MODEL=""
-      elif [[ "$choice" == "$max" ]]; then
-        printf "Model id or alias [%s]: " "${hint:-}"
-        read_tty custom
-        MODEL="${custom:-$hint}"
-      elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 2 && choice < max )); then
-        MODEL="${models[$((choice-2))]}"
-      else
-        MODEL=""
-      fi
-      [[ -n "$MODEL" ]] && ok "Model: $MODEL" || ok "Model: (Claude default)"
-      return 0
+      # No model-list command in the CLI; offer common aliases
+      listed="$(printf '%s\n' sonnet opus haiku)"
+      custom_label="Model id or alias"
       ;;
     codex)
-      local listed=""
       if [[ "$SKIP_AI_TEST" -eq 0 ]]; then
         listed="$(codex debug models 2>/dev/null | python3 -c '
 import json, sys
@@ -1382,106 +1453,44 @@ except Exception:
     pass
 ' 2>/dev/null || true)"
       fi
-      if [[ -n "$listed" ]]; then
-        while IFS= read -r slug; do
-          [[ -n "$slug" ]] && models+=("$slug")
-        done <<<"$listed"
-      fi
-      if [[ ${#models[@]} -eq 0 ]]; then
-        models=("gpt-5.6-sol" "gpt-5.5" "gpt-5.4")
-      fi
-      # Codex CLI default comes first; selecting it leaves FX_MODEL unset
-      printf "  [1] (Codex CLI default — recommended)\n"
-      i=2
-      for m in "${models[@]}"; do
-        printf "  [%d] %s\n" "$i" "$m"
-        [[ -n "$hint" && "$m" == "$hint" ]] && default=$i
-        i=$((i+1))
-      done
-      printf "  [%d] Custom model id…\n" "$i"
-      local max=$i
-      [[ -n "$hint" ]] && echo "  (current shell/env default: $hint)"
-      printf "Select [1-%d] (default %d): " "$max" "$default"
-      read_tty choice
-      choice="${choice:-$default}"
-      if [[ "$choice" == "1" ]]; then
-        MODEL=""
-      elif [[ "$choice" == "$max" ]]; then
-        printf "Model id (must be allowed for your Codex login) [%s]: " "${hint:-}"
-        read_tty custom
-        MODEL="${custom:-$hint}"
-      elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 2 && choice < max )); then
-        MODEL="${models[$((choice-2))]}"
-      else
-        MODEL=""
-      fi
-      [[ -n "$MODEL" ]] && ok "Model: $MODEL" || ok "Model: (Codex default)"
-      return 0
+      [[ -n "$listed" ]] || listed="$(printf '%s\n' gpt-5.6-sol gpt-5.5 gpt-5.4)"
+      custom_label="Model id (must be allowed for your Codex login)"
       ;;
     antigravity)
-      local listed=""
-      if [[ "$SKIP_AI_TEST" -eq 0 ]]; then
-        listed="$(agy models 2>/dev/null || true)"
-      fi
-      if [[ -n "$listed" ]]; then
-        while IFS= read -r line; do
-          line="$(echo "$line" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
-          [[ -z "$line" ]] && continue
-          local tok
-          tok="$(echo "$line" | awk '{print $1}')"
-          [[ -n "$tok" ]] && models+=("$tok")
-        done <<<"$listed"
-      fi
-      printf "  [1] (Antigravity CLI default — recommended)\n"
-      i=2
-      for m in "${models[@]}"; do
-        printf "  [%d] %s\n" "$i" "$m"
-        [[ -n "$hint" && "$m" == "$hint" ]] && default=$i
-        i=$((i+1))
-      done
-      printf "  [%d] Custom model id…\n" "$i"
-      local max=$i
-      [[ -n "$hint" ]] && echo "  (current shell/env default: $hint)"
-      printf "Select [1-%d] (default %d): " "$max" "$default"
-      read_tty choice
-      choice="${choice:-$default}"
-      if [[ "$choice" == "1" ]]; then
-        MODEL=""
-      elif [[ "$choice" == "$max" ]]; then
-        printf "Model id (see 'agy models') [%s]: " "${hint:-}"
-        read_tty custom
-        MODEL="${custom:-$hint}"
-      elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 2 && choice < max )); then
-        MODEL="${models[$((choice-2))]}"
-      else
-        MODEL=""
-      fi
-      [[ -n "$MODEL" ]] && ok "Model: $MODEL" || ok "Model: (Antigravity default)"
-      return 0
+      load_provider_models
+      listed="$LISTED_MODELS"
+      custom_label="Model id (see 'agy models')"
       ;;
   esac
+  while IFS= read -r m; do
+    [[ -n "$m" ]] || continue
+    models+=("$m")
+  done <<<"$listed"
 
-  for m in "${models[@]}"; do
+  # The default comes first; selecting it leaves FX_MODEL unset
+  printf "  [1] (%s — recommended)\n" "$default_label"
+  for m in ${models[@]+"${models[@]}"}; do
     printf "  [%d] %s\n" "$i" "$m"
     [[ -n "$hint" && "$m" == "$hint" ]] && default=$i
     i=$((i+1))
   done
-  printf "  [%d] Custom…\n" "$i"
-  local max=$i
-  [[ -n "$hint" ]] && echo "  (current shell/env default: $hint)"
+  max=$i
+  printf "  [%d] Custom model id…\n" "$max"
+  if [[ -n "$hint" ]]; then
+    [[ "$default" -ne 1 ]] || default=$max
+    echo "  (current shell/env default: $hint)"
+  fi
   printf "Select [1-%d] (default %d): " "$max" "$default"
   read_tty choice
   choice="${choice:-$default}"
   if [[ "$choice" == "$max" ]]; then
-    printf "Model id [%s]: " "${hint:-}"
+    printf "%s [%s]: " "$custom_label" "$hint"
     read_tty custom
     MODEL="${custom:-$hint}"
-  elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice < max )); then
-    MODEL="${models[$((choice-1))]}"
-  else
-    MODEL="${models[$((default-1))]:-${models[0]}}"
+  elif [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 2 && choice < max )); then
+    MODEL="${models[$((choice-2))]}"
   fi
-  ok "Model: $MODEL"
+  ok "Model: ${MODEL:-"($default_label)"}"
 }
 
 # ---------- reasoning effort (codex/opencode/claude/antigravity) ----------
@@ -1869,6 +1878,16 @@ prepare_rc_block() {
     model_line='# export FX_MODEL="..."   # optional; omit to use provider default'
   fi
 
+  local removed_note
+  if [[ -n "$REMOVED_MODEL" ]]; then
+    removed_note="$REMOVED_MODEL_NOTE$(shell_quote "$REMOVED_MODEL")"
+  else
+    removed_note="$(managed_note_line "$rc_file" "$REMOVED_MODEL_NOTE")" || removed_note=""
+  fi
+  [[ -z "$MODEL" || "$removed_note" != "$REMOVED_MODEL_NOTE$(shell_quote "$MODEL")" ]] || removed_note=""
+  [[ -z "$MODEL" ]] || model_line="$MODEL_CHOSEN_NOTE"$'\n'"$model_line"
+  [[ -z "$removed_note" ]] || model_line="$removed_note"$'\n'"$model_line"
+
   if [[ -n "$VARIANT" ]]; then
     variant_line="export FX_VARIANT=$(shell_quote "$VARIANT")"
   else
@@ -2020,10 +2039,10 @@ ensure_shell_default() {
 print_next_steps() {
   local ai_hint
   case "${PROVIDER:-none}" in
-    openrouter) ai_hint="OpenRouter ($MODEL)" ;;
-    openai)     ai_hint="OpenAI ($MODEL)" ;;
-    anthropic)  ai_hint="Anthropic ($MODEL)" ;;
-    gemini)     ai_hint="Gemini ($MODEL)" ;;
+    openrouter) ai_hint="OpenRouter${MODEL:+ ($MODEL)}" ;;
+    openai)     ai_hint="OpenAI${MODEL:+ ($MODEL)}" ;;
+    anthropic)  ai_hint="Anthropic${MODEL:+ ($MODEL)}" ;;
+    gemini)     ai_hint="Gemini${MODEL:+ ($MODEL)}" ;;
     opencode)   ai_hint="OpenCode${MODEL:+ ($MODEL)}" ;;
     claude)     ai_hint="Claude Code${MODEL:+ ($MODEL)}" ;;
     codex)      ai_hint="Codex${MODEL:+ ($MODEL)}" ;;
@@ -2048,6 +2067,9 @@ print_next_steps() {
 Reload your shell:
 
 EOF
+  if [[ "${PROVIDER:-none}" != none && -z "$MODEL" && -n "${FX_MODEL:-}" ]]; then
+    echo "  unset FX_MODEL   # this shell still exports $FX_MODEL"
+  fi
   [[ "$DO_ZSH" -eq 1 ]]  && echo "  source $ZSHRC"
   [[ "$DO_BASH" -eq 1 ]] && echo "  source $BASHRC"
   cat <<EOF
@@ -2062,7 +2084,7 @@ Try:
 Change provider later:
 
   export FX_PROVIDER="opencode"   # or claude | codex | antigravity | openrouter | openai | anthropic | gemini | none
-  export FX_MODEL="..."
+  export FX_MODEL="..."           # optional; unset follows the provider default
   # key-based providers only:
   export OPENROUTER_API_KEY="sk-or-v1-..."   # or OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY
 

@@ -644,22 +644,22 @@ class TestBodyCommand(unittest.TestCase):
     def test_openrouter_body_uses_compatible_token_parameter(self):
         body = self._body(fixit_ai.cmd_body_openrouter, "test/model")
         self.assertEqual(body["model"], "test/model")
-        self.assertEqual(body["max_tokens"], 800)
+        self.assertEqual(body["max_tokens"], 4096)
         self.assertNotIn("max_completion_tokens", body)
         self._assert_messages(body)
 
     def test_openai_bodies_use_supported_token_parameter(self):
-        for model in ("gpt-4o-mini", "gpt-4o", "gpt-5-mini"):
+        for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-4o-mini"):
             with self.subTest(model=model):
                 body = self._body(fixit_ai.cmd_body_openai, model)
                 self.assertEqual(body["model"], model)
-                self.assertEqual(body["max_completion_tokens"], 800)
+                self.assertEqual(body["max_completion_tokens"], 4096)
                 self.assertNotIn("max_tokens", body)
                 self._assert_messages(body)
 
     def test_body_anthropic_structure(self):
         os.environ.update({
-            "FX_MODEL": "claude-sonnet-4-5",
+            "FX_MODEL": "claude-sonnet-5-6",
             "FX_SYS": "sys prompt",
             "FX_USER": "user prompt",
         })
@@ -669,8 +669,8 @@ class TestBodyCommand(unittest.TestCase):
         with redirect_stdout(buf):
             fixit_ai.cmd_body_anthropic()
         body = json.loads(buf.getvalue())
-        self.assertEqual(body["model"], "claude-sonnet-4-5")
-        self.assertEqual(body["max_tokens"], 800)
+        self.assertEqual(body["model"], "claude-sonnet-5-6")
+        self.assertEqual(body["max_tokens"], 4096)
         self.assertEqual(body["system"], "sys prompt")
         self.assertEqual(body["messages"], [{"role": "user", "content": "user prompt"}])
 
@@ -811,12 +811,12 @@ class TestMain(unittest.TestCase):
     def test_main_openai_body_mode(self):
         body = self._main_body("body-openai")
         self.assertEqual(body["model"], "m")
-        self.assertEqual(body["max_completion_tokens"], 800)
+        self.assertEqual(body["max_completion_tokens"], 4096)
 
     def test_main_legacy_body_alias_keeps_openrouter_compatibility(self):
         body = self._main_body("body")
         self.assertEqual(body["model"], "m")
-        self.assertEqual(body["max_tokens"], 800)
+        self.assertEqual(body["max_tokens"], 4096)
 
 
 if __name__ == "__main__":

@@ -100,7 +100,7 @@ dum_tum_unload
 **Non-interactive:**
 
 ```bash
-./install.sh --yes --provider opencode --model anthropic/claude-sonnet-4
+./install.sh --yes --provider opencode --model anthropic/claude-sonnet-5-6
 ./install.sh --yes --provider antigravity
 ./install.sh --yes --provider openrouter
 ./install.sh --yes --provider openai
@@ -152,7 +152,7 @@ What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `FX_PROVIDER` | `openrouter` | `openrouter` · `openai` · `anthropic` · `gemini` · `opencode` · `claude` · `antigravity` (warned) · `none`; legacy `codex` is refused |
-| `FX_MODEL` | provider default | model id |
+| `FX_MODEL` | unset (provider default) | model id; the installer writes it only when you choose a model |
 | `FX_VARIANT` | model default | reasoning effort (`low`/`medium`/`high`) |
 | `FX_AI_TIMEOUT` | `90` | seconds before a CLI backend call and its descendants are killed |
 | `FX_AI_ON_FAIL` | `0` | offer AI help for eligible failures; requires request approval |
@@ -164,8 +164,18 @@ What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project
 
 ```bash
 export FX_PROVIDER="opencode"
-export FX_MODEL="anthropic/claude-sonnet-4"
+export FX_MODEL="anthropic/claude-sonnet-5-6"   # optional
 ```
+
+Leave `FX_MODEL` unset unless you want one specific model. HTTP providers then use the default shipped with your dum-tum version, and CLI providers use their own default, so a retired model is replaced by updating instead of editing your rc file. The installer writes `FX_MODEL` only when you pass `--model`, set `FX_MODEL` yourself, or pick a model in the menu.
+
+Reinstalling keeps a model you chose, with these exceptions:
+
+- A saved model that an older installer wrote as its default is removed.
+- A saved model belonging to a different provider than the one you are installing is not reused.
+- For Antigravity, a saved model that `agy models` no longer lists is removed. For OpenCode, a model missing from `opencode models` only prints a warning. `--skip-ai-test` skips both checks.
+
+`--model` is always kept as given. If the installer removes a saved model, run `unset FX_MODEL` or open a new terminal, because the current shell still exports the old value. The installer notes the removed model in its rc block, so running it again from an old terminal does not bring the model back.
 
 ### Retired models
 

@@ -427,8 +427,17 @@ _fx_ai_http() {  # $1=json body $2=url $3..=extra headers -> raw api response (o
   return $rc
 }
 
+_fx_default_model() {
+  case "${1:-}" in
+    openrouter) printf '%s\n' 'deepseek/deepseek-v4-flash' ;;
+    openai)     printf '%s\n' 'gpt-6-luna' ;;
+    anthropic)  printf '%s\n' 'claude-sonnet-5-6' ;;
+    gemini)     printf '%s\n' 'gemini-flash-latest' ;;
+  esac
+}
+
 _fx_ai_openrouter() {  # $* = intent
-  local model="${FX_MODEL:-deepseek/deepseek-v4-flash}"
+  local model="${FX_MODEL:-$(_fx_default_model openrouter)}"
   local sys_p user_p body
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
@@ -439,7 +448,7 @@ _fx_ai_openrouter() {  # $* = intent
 }
 
 _fx_ai_openai() {  # $* = intent
-  local model="${FX_MODEL:-gpt-4o-mini}"
+  local model="${FX_MODEL:-$(_fx_default_model openai)}"
   local sys_p user_p body
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
@@ -450,7 +459,7 @@ _fx_ai_openai() {  # $* = intent
 }
 
 _fx_ai_anthropic() {  # $* = intent
-  local model="${FX_MODEL:-claude-sonnet-4-5}"
+  local model="${FX_MODEL:-$(_fx_default_model anthropic)}"
   local sys_p user_p body
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
@@ -461,14 +470,14 @@ _fx_ai_anthropic() {  # $* = intent
 }
 
 _fx_ai_gemini() {  # $* = intent
-  local model="${FX_MODEL:-gemini-2.5-flash}"
+  local model="${FX_MODEL:-$(_fx_default_model gemini)}"
   local sys_p user_p body key
   sys_p="$(_fx_ai_sys_prompt)"
   user_p="$(_fx_ai_user_payload "$@")"
   body=$(FX_SYS="$sys_p" FX_USER="$user_p" python3 "$_FX_AI_PY" body-gemini)
   key="${GEMINI_API_KEY:-$GOOGLE_API_KEY}"
   FX_REQUEST_MODEL="$model" _fx_transport_extract gemini _fx_ai_http "$body" \
-    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent" \
+    "https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent" \
     "x-goog-api-key: $key"
 }
 
