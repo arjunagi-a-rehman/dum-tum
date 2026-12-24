@@ -93,6 +93,17 @@ Trusted publishing automatically generates provenance attestations. Do not add a
    test "$(git rev-list -n 1 vX.Y.Z)" = "$(git rev-parse origin/main)"
    ```
 
+## Weekly model check
+
+`.github/workflows/model-check.yml` runs `scripts/check-models.py` every Monday. It checks every default and menu model id for OpenRouter, OpenAI, Anthropic, and Gemini against the providers' public model or deprecation pages. No API keys are involved. A failed run emails whoever last changed its schedule, and the job summary lists each id.
+
+- **Exit 1, retired, missing, or shutting down within 45 days**: pick a replacement from the provider's page, update `_fx_default_model` in `src/fixit-common.sh` and `suggested_models` in `install.sh`, then publish a release. Users do not get the new ids until it is on npm.
+- **Exit 2, could not verify**: nothing is known to be retired, but at least one id was not checked. Rerun the workflow first. If it fails again, open the source page: either it changed format and the parser in `scripts/check-models.py` needs updating, or the script could no longer read the two functions above.
+
+Run it locally with `python3 scripts/check-models.py`, or on GitHub with `gh workflow run model-check.yml`.
+
+GitHub pauses scheduled workflows in public repositories after 60 days without repository activity, so silence is not proof that the models are fine. After a quiet period, turn it back on with `gh workflow enable model-check.yml` and run it once.
+
 ## Notes
 
 - npm versions are immutable — never reuse a version number. If you botch a publish, bump the version and republish.
