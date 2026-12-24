@@ -334,6 +334,19 @@ class TestSecretRedaction(unittest.TestCase):
             "export \"API_KEY=\"LEAK",
             "sshpass -v -p LEAK ssh host",
             "docker exec db mysql -uroot -pLEAK",
+            "Cookie: a=x|y; session=LEAK",
+            "Cookie: a=x&y; session=LEAK",
+            "Cookie: a=b; flag; session=LEAK",
+            "curl -sSfOu user:LEAK https://example.com",
+            "curl -4u user:LEAK https://example.com",
+            'curl -u "$USER":LEAK https://example.com',
+            "curl -u 'user':LEAK https://example.com",
+            "curl -u first\\ last:LEAK https://example.com",
+            "'API_KEY=abc'/LEAK",
+            '"API_KEY="-LEAK',
+            "tool --ask-pass --token LEAK",
+            "PGPASSWORD=\npassword: LEAK",
+            '"token=x"password: "LEAK"',
         )
         for raw in cases:
             with self.subTest(raw=raw):
@@ -357,6 +370,31 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), expected)
 
+    def test_secrets_in_neighbouring_aliases_are_all_redacted(self):
+        secrets = (
+            'curl -H "Authorization: Bearer {}" https://x',
+            'curl -H "X-API-Key: {}" https://x',
+            'curl -H "Cookie: s={}" https://x',
+            'docker run -e "API_KEY={}" img',
+            'docker run -e API_KEY="{}" img',
+            'tool "--token={}" run',
+            'tool --auth-token "{}" run',
+            'curl -u "user:{}" https://x',
+            'PGPASSWORD="{}" psql',
+            'curl "https://u:{}@x"',
+        )
+        swap = str.maketrans("'\"", "\"'")
+        for first in secrets + ('grep "API_KEY=" .env',):
+            for second in secrets:
+                for between in ("\n", "\nl='ls -la'\n"):
+                    raw = f"a='{first.format('LEAK1')}'{between}b='{second.format('LEAK2')}'\nc='git status'"
+                    for text in (raw, raw.translate(swap)):
+                        with self.subTest(text=text):
+                            redacted = fixit_ai.redact_secrets(text)
+                            self.assertNotIn("LEAK", redacted)
+                            self.assertEqual(redacted.count("\n"), text.count("\n"))
+                            self.assertIn("git status", redacted)
+
     def test_ordinary_commands_are_not_mistaken_for_credentials(self):
         for raw in (
             "docker run -u 1000:1000 image",
@@ -374,6 +412,13 @@ class TestSecretRedaction(unittest.TestCase):
             "docker run --name mysql -p127.0.0.1:3306:3306 -d mysql:8",
             "mysql -h db -P3306",
             "npm run cookie:clear",
+            "docker run --name mysql -p3306 mysql",
+            "find . -name mysql -print",
+            'git commit -m "cookie: fix parse"',
+            "ansible-playbook --ask-pass x.yml",
+            "curl -fsSLu http://localhost:3000",
+            "http://localhost:${PORT:-3000}/@scope/pkg",
+            "https://localhost:8080/users/bob@example.com",
             "https://example.com:443?next=/@scope/pkg",
             "http://localhost:$PORT/@scope/pkg",
             "tool --private-key keys/id.pem",
