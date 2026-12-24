@@ -1,6 +1,4 @@
 import os
-import signal
-import sys
 import shlex
 import shutil
 import signal
@@ -146,6 +144,72 @@ class TimeoutTests(unittest.TestCase):
                 self.assertFalse(
                     self.process_exists(pid), f"descendant process {pid} survived timeout"
                 )
+
+    def supervise(self, seconds, child, *args):
+        started = time.monotonic()
+        result = subprocess.run(
+            [sys.executable, str(AI_HELPER), "timeout", str(seconds), sys.executable, "-c", child, *args],
+            text=True, capture_output=True, timeout=20, check=False,
+        )
+        return result, time.monotonic() - started
+
+    def assert_process_gone(self, pidfile):
+        self.assertTrue(pidfile.exists())
+        pid = int(pidfile.read_text())
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and self.process_exists(pid):
+            time.sleep(0.05)
+        survived = self.process_exists(pid)
+        if survived:
+            os.kill(pid, signal.SIGKILL)
+        self.assertFalse(survived, f"process {pid} survived")
+
+    def test_exit_status_survives_a_child_that_keeps_the_pipes_open(self):
+        for status in (0, 7):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                pidfile = Path(tmp) / "pid"
+                child = (
+                    "import pathlib, subprocess, sys\n"
+                    "p = subprocess.Popen(['sleep', '60'])\n"
+                    "pathlib.Path(sys.argv[1]).write_text(str(p.pid))\n"
+                    "print('answer', flush=True)\n"
+                    f"sys.exit({status})\n"
+                )
+                result, elapsed = self.supervise(15, child, str(pidfile))
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.stdout, "answer\n")
+                self.assertLess(elapsed, 10)
+                self.assert_process_gone(pidfile)
+
+    def test_normal_exit_stops_children_left_in_the_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / "pid"
+            child = (
+                "import pathlib, subprocess, sys\n"
+                "p = subprocess.Popen(['sleep', '60'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                "pathlib.Path(sys.argv[1]).write_text(str(p.pid))\n"
+            )
+            result, _ = self.supervise(15, child, str(pidfile))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assert_process_gone(pidfile)
+
+    def test_timeout_kills_descendants_that_start_their_own_session(self):
+        for pipes in ("None", "subprocess.DEVNULL"):
+            with self.subTest(pipes=pipes), tempfile.TemporaryDirectory() as tmp:
+                pidfile = Path(tmp) / "pid"
+                child = (
+                    "import pathlib, subprocess, sys, time\n"
+                    f"p = subprocess.Popen(['sleep', '60'], start_new_session=True, stdout={pipes}, stderr={pipes})\n"
+                    "pathlib.Path(sys.argv[1]).write_text(str(p.pid))\n"
+                    "print('partial', flush=True)\n"
+                    "time.sleep(60)\n"
+                )
+                result, elapsed = self.supervise(2, child, str(pidfile))
+                self.assertEqual(result.returncode, 124, result.stderr)
+                self.assertEqual(result.stdout, "partial\n")
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertLess(elapsed, 10)
+                self.assert_process_gone(pidfile)
 
     def test_non_finite_timeouts_are_rejected_before_spawn(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
