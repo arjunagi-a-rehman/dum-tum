@@ -2,10 +2,13 @@
 """Unit tests for src/fixit-ai.py (stdlib only — run: python3 -m unittest)."""
 
 import importlib.util
+import io
 import json
 import os
+import re
 import sys
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parent.parent / "src" / "fixit-ai.py"
@@ -536,6 +539,27 @@ class TestParsePayload(unittest.TestCase):
         })
         self.assertEqual(fixit_ai.parse_payload(body, "chat"), "")
 
+    def test_reasoning_that_exhausts_the_token_limit_is_reported(self):
+        for content in (None, ""):
+            with self.subTest(content=content):
+                raw = json.dumps({"choices": [
+                    {"finish_reason": "length", "message": {"content": content}},
+                ]})
+                stderr = io.StringIO()
+                with redirect_stderr(stderr):
+                    self.assertEqual(fixit_ai.parse_payload(raw, "chat"), "")
+                self.assertIn("token limit", stderr.getvalue())
+
+    def test_unsupported_parameter_error_is_reported(self):
+        raw = json.dumps({"error": {
+            "message": "Unsupported parameter: 'max_tokens' is not supported with this model.",
+            "code": "unsupported_parameter",
+        }})
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertEqual(fixit_ai.parse_payload(raw, "chat"), "")
+        self.assertIn("Unsupported parameter: 'max_tokens'", stderr.getvalue())
+
     def test_choices_missing_message(self):
         body = json.dumps({"choices": [{}]})
         self.assertEqual(fixit_ai.parse_payload(body, "chat"), "")
@@ -649,11 +673,24 @@ class TestBodyCommand(unittest.TestCase):
         self._assert_messages(body)
 
     def test_openai_bodies_use_supported_token_parameter(self):
-        for model in ("gpt-4o-mini", "gpt-4o", "gpt-5-mini"):
+        root = MODULE_PATH.parent.parent
+        installer = (root / "install.sh").read_text()
+        offered = re.search(r"\n    openai\)\n      models=\((.*?)\n      \)", installer, re.S)
+        models = re.findall(r'"([^"]+)"', offered.group(1))
+        installer_default = re.search(r'openai\)\s+MODEL="([^"]+)"', installer).group(1)
+        runtime_default = re.search(
+            r"_fx_ai_openai\(\).*?FX_MODEL:-([^}]+)\}",
+            (root / "src" / "fixit-common.sh").read_text(), re.S,
+        ).group(1)
+        self.assertEqual(installer_default, runtime_default)
+        self.assertIn(runtime_default, models)
+        for retired in ("gpt-4o-mini", "gpt-4o", "gpt-5-mini"):
+            self.assertNotIn(retired, models)
+        for model in models:
             with self.subTest(model=model):
                 body = self._body(fixit_ai.cmd_body_openai, model)
                 self.assertEqual(body["model"], model)
-                self.assertEqual(body["max_completion_tokens"], 800)
+                self.assertEqual(body["max_completion_tokens"], 4096)
                 self.assertNotIn("max_tokens", body)
                 self._assert_messages(body)
 
@@ -811,7 +848,7 @@ class TestMain(unittest.TestCase):
     def test_main_openai_body_mode(self):
         body = self._main_body("body-openai")
         self.assertEqual(body["model"], "m")
-        self.assertEqual(body["max_completion_tokens"], 800)
+        self.assertEqual(body["max_completion_tokens"], 4096)
 
     def test_main_legacy_body_alias_keeps_openrouter_compatibility(self):
         body = self._main_body("body")

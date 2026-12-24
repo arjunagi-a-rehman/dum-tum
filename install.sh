@@ -1265,7 +1265,7 @@ select_model() {
     if [[ -z "$MODEL" ]]; then
       case "$PROVIDER" in
         openrouter) MODEL="deepseek/deepseek-v4-flash" ;;
-        openai)     MODEL="gpt-4o-mini" ;;
+        openai)     MODEL="gpt-6-luna" ;;
         anthropic)  MODEL="claude-sonnet-4-5" ;;
         gemini)     MODEL="gemini-2.5-flash" ;;
         opencode|claude|codex|antigravity) MODEL="" ;;
@@ -1295,9 +1295,8 @@ select_model() {
       ;;
     openai)
       models=(
-        "gpt-4o-mini"
-        "gpt-4o"
-        "gpt-5-mini"
+        "gpt-6-luna"
+        "gpt-6.1-terra"
       )
       ;;
     anthropic)

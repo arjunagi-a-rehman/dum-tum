@@ -58,7 +58,11 @@ def _parse_chat(raw: str) -> str:
         raise PayloadError("chat response has no choices")
     choice = _object(choices[0], "chat choice")
     message = _object(choice.get("message"), "chat message")
-    return _visible_text(message.get("content"), "chat content")
+    content = message.get("content")
+    if choice.get("finish_reason") == "length" and not content:
+        raise PayloadError("the model used its whole token limit before writing a command; "
+                           "try a model that reasons less")
+    return _visible_text(content, "chat content")
 
 
 def _parse_anthropic(raw: str) -> str:
