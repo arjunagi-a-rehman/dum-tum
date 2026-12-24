@@ -95,7 +95,7 @@ Trusted publishing automatically generates provenance attestations. Do not add a
 
 ## Weekly model check
 
-`.github/workflows/model-check.yml` runs `scripts/check-models.py` every Monday. It checks every default and menu model id for OpenRouter, OpenAI, Anthropic, and Gemini against the providers' public model or deprecation pages. No API keys are involved. A failed run emails whoever last changed its schedule, and the job summary lists each id.
+`.github/workflows/model-check.yml` runs `scripts/check-models.py` every Monday. It checks every default and menu model id for OpenRouter, OpenAI, Anthropic, and Gemini against the providers' public model or deprecation pages. Two gaps remain: OpenAI lists only deprecated models, so a mistyped OpenAI id passes, and any Gemini id ending in `-latest` passes because Google's page does not track aliases. No API keys are involved. A failed run emails whoever last changed its schedule, and the job summary lists each id.
 
 - **Exit 1, retired, missing, or shutting down within 45 days**: pick a replacement from the provider's page, update `_fx_default_model` in `src/fixit-common.sh` and `suggested_models` in `install.sh`, then publish a release. Users do not get the new ids until it is on npm.
 - **Exit 2, could not verify**: nothing is known to be retired, but at least one id was not checked. Rerun the workflow first. If it fails again, open the source page: either it changed format and the parser in `scripts/check-models.py` needs updating, or the script could no longer read the two functions above.

@@ -219,6 +219,32 @@ class SourceTest(unittest.TestCase):
                 self.assertNotEqual(text, PAGES[provider])
                 self.assertEqual(statuses(provider, text, "any-latest"), {"any-latest": "unverified"})
 
+    def test_openai_ids_in_unreadable_cells_are_not_a_pass(self):
+        soon = "`gpt-soon`, `gpt-soon-2024-07-18`"
+        old = "`gpt-old`, `gpt-old-2025-08-07`"
+        unreadable = {
+            "plain text": lambda cell: cell.replace("`", ""),
+            "code tags": lambda cell: re.sub(r"`([^`]+)`", r"<code>\1</code>", cell),
+            "one id left plain": lambda cell: cell.replace("`", "", 2),
+            "sentence": lambda cell: "Models " + cell.replace("`", "") + ".",
+        }
+        for name, change in unreadable.items():
+            with self.subTest(name):
+                self.assertEqual(
+                    statuses("openai", OPENAI.replace(old, change(old)), "gpt-old", "gpt-live"),
+                    {"gpt-old": "unverified", "gpt-live": "ok"},
+                )
+                self.assertEqual(statuses("openai", OPENAI.replace(soon, change(soon)), "gpt-soon"),
+                                 {"gpt-soon": "unverified"})
+        renamed = OPENAI.replace(soon, "The soon model family")
+        self.assertEqual(statuses("openai", renamed, "gpt-live"), {"gpt-live": "unverified"})
+        everywhere = OPENAI.replace("`", "")
+        self.assertEqual(statuses("openai", everywhere, "gpt-old"), {"gpt-old": "unverified"})
+
+    def test_openai_similar_ids_are_not_confused(self):
+        text = OPENAI.replace("`gpt-old`, `gpt-old-2025-08-07`", "gpt-old-mini, gpt-old.1, my-gpt-old")
+        self.assertEqual(statuses("openai", text, "gpt-old"), {"gpt-old": "ok"})
+
     def test_unexpected_parser_crash_is_unverified(self):
         with mock.patch.dict(check_models.CHECKS, {"openai": mock.Mock(side_effect=RuntimeError)}):
             self.assertEqual(statuses("openai", OPENAI, "gpt-live"), {"gpt-live": "unverified"})

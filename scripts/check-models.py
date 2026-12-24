@@ -212,8 +212,12 @@ def cell_models(cell):
     return [model.strip() for model in models if MODEL_ID.fullmatch(model.strip())]
 
 
-def model_rows(text, model_header, date_header, state_header=None):
-    rows = []
+def mentions(cell, model):
+    return re.search(rf"(?<![\w.-]){re.escape(model)}(?![\w-]|\.\w)", cell, re.I) is not None
+
+
+def table_entries(text, model_header, date_header, state_header=None):
+    entries = []
     for table in list(markdown_tables(text)) + list(html_tables(text)):
         if not table:
             continue
@@ -230,9 +234,16 @@ def model_rows(text, model_header, date_header, state_header=None):
             if re.match(r"[^`]*\bfine-tuning\b", cells[model_column], re.I):
                 continue
             state = cells[state_column].lower() if state_header else ""
-            for model in cell_models(cells[model_column]):
-                rows.append(Row(model, state, cells[date_column]))
-    return rows
+            entries.append((cells[model_column], state, cells[date_column]))
+    return entries
+
+
+def entry_rows(entries):
+    return [Row(model, state, shutdown) for cell, state, shutdown in entries for model in cell_models(cell)]
+
+
+def model_rows(text, model_header, date_header, state_header=None):
+    return entry_rows(table_entries(text, model_header, date_header, state_header))
 
 
 def parse_date(text):
@@ -300,15 +311,24 @@ def check_openrouter(text, models, today):
 
 
 def check_openai(text, models, today):
-    rows = model_rows(text, "affected model", "shutdown date")
+    entries = table_entries(text, "affected model", "shutdown date")
+    rows = entry_rows(entries)
     dates = [parse_date(row.shutdown) for row in rows]
     require(len(rows) >= 20, f"deprecation tables have only {len(rows)} model ids")
     require(any(date and date <= today for date in dates), "no past shutdowns found")
     require(any(date and date > today for date in dates), "no upcoming shutdowns found")
+    for cell, _, shutdown in entries:
+        date = parse_date(shutdown)
+        require(cell_models(cell) or not date or date <= today, "an upcoming shutdown has no readable model id")
     results = {}
     for model in models:
         matches = [judge_row(row, today) for row in rows if row.model == model]
-        results[model] = worst(matches) if matches else ("ok", "not listed as deprecated")
+        if matches:
+            results[model] = worst(matches)
+        elif any(mentions(cell, model) for cell, _, _ in entries):
+            results[model] = ("unverified", "named in a deprecation row that could not be read")
+        else:
+            results[model] = ("ok", "not listed as deprecated")
     return results
 
 
