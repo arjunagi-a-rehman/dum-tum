@@ -1,23 +1,23 @@
 import re
 import sys
 
-_SECRET_VALUE = (
+_BASELINE_VALUE = (
     r'(?s:"(?P<double>(?:\\.|[^"\\\r\n])*)"|'
     r"'(?P<single>(?:\\.|[^'\\\r\n])*)'|"
     r'(?P<bare>[^\s;&|"\']+))'
 )
 
-_SECRET_VALUE_PATTERNS = (
+_BASELINE_PATTERNS = (
     re.compile(
         r'(?i)(?P<prefix>\b(?!TOKEN_COUNT\b)(?:'
         r'(?:API_?KEY|ACCESS_?KEY(?:_ID)?|SECRET(?:_KEY)?|TOKEN|'
         r'PASS(?:WORD|WD)?|CREDENTIALS?)|'
         r'[A-Z_][A-Z0-9_]*(?:_KEY|_TOKEN|_SECRET|_PASS(?:WORD|WD)?|_CREDENTIALS?)'
-        r')(?:_[A-Z0-9]+)*\b\s*=\s*)' + _SECRET_VALUE
+        r')(?:_[A-Z0-9]+)*\b\s*=\s*)' + _BASELINE_VALUE
     ),
     re.compile(
         r'(?i)(?P<prefix>--(?:api[-_]?key|apikey|access[-_]?key|client[-_]?secret|'
-        r'password|passwd|token|secret)(?:\s*=\s*|\s+))' + _SECRET_VALUE
+        r'password|passwd|token|secret)(?:\s*=\s*|\s+))' + _BASELINE_VALUE
     ),
     re.compile(
         r'(?i)(?P<prefix>\b(?:'
@@ -25,20 +25,89 @@ _SECRET_VALUE_PATTERNS = (
         r'(?!(?:bearer|basic|token)(?:\s|["\']|$)))|'
         r'(?:x-)?api[-_]?key\s*:\s*|'
         r'(?:x-)?(?:auth|access)[-_]?token\s*:\s*'
-        r'))' + _SECRET_VALUE
+        r'))' + _BASELINE_VALUE
     ),
     re.compile(
         r'(?i)(?<![A-Z0-9_])(?P<prefix>["\']?(?:'
         r'api[-_ ]?key|apikey|access[-_ ]?key|client[-_ ]?secret|password|passwd|'
         r'auth[-_ ]?token|token|secret|credentials?'
-        r')["\']?\s*(?:=\s*|:\s+|:(?=["\'])))' + _SECRET_VALUE
+        r')["\']?\s*(?:=\s*|:\s+|:(?=["\'])))' + _BASELINE_VALUE
     ),
 )
 
-_CREDENTIAL_URL = re.compile(
-    r'(?i)(?P<prefix>\b[a-z][a-z0-9+.-]*://[^/@\s:"\']+:)'
-    r'(?P<secret>[^/@\s"\']+)(?=@)'
+_NAME = r'(?P<name>'
+
+_ASSIGNMENT = re.compile(
+    r'(?i)\b' + _NAME + r'(?!TOKEN_COUNT\b)(?:'
+    r'(?:API_?KEY|ACCESS_?KEY(?:_ID)?|SECRET(?:_KEY)?|TOKEN|CREDENTIALS?)|'
+    r'[A-Z_][A-Z0-9_]*(?:_KEY|_TOKEN|_SECRET|_PWD|_CREDENTIALS?)|'
+    r'[A-Z0-9_]*PASS(?:WORD|WD|PHRASE)|'
+    r'(?:[A-Z_][A-Z0-9_]*_)?PASS|'
+    r'[A-Z0-9_]*(?:ACCESS|ACCOUNT|API|SECRET|PRIVATE)KEY|'
+    r'[A-Z0-9_]*(?:ACCESS|API|AUTH|BEARER|REFRESH|SESSION)TOKEN|'
+    r'[A-Z0-9_]*CLIENTSECRET'
+    r')(?:_[A-Z0-9]+)*)\b\s*\+?=\s*'
 )
+
+_FLAG = re.compile(
+    r'(?i)' + _NAME + r'--(?!(?:no|ask)[-_])(?:[a-z0-9]+[-_])*(?:'
+    r'api[-_]?key|access[-_]?key(?:[-_]id)?|secret[-_]?key|client[-_]?secret|'
+    r'private[-_]?key(?!(?:\s*=\s*|\s+)["\']?(?:[~./]|[^\s"\']+\.(?:pem|key|ppk)\b))|'
+    r'password|passwd|passphrase|pass|token|secret|bearer|credentials?'
+    r'))(?:\s*=\s*|\s+)'
+)
+
+_AUTH_SCHEME = r'(?:bearer|basic|token|api[-_]?key|key|negotiate|ntlm)'
+
+_HEADER = re.compile(
+    r'(?i)\b' + _NAME + r'(?:'
+    r'(?:proxy-)?authorization["\']?\s*:\s*(?:' + _AUTH_SCHEME + r'\s+|'
+    r'(?!\s*' + _AUTH_SCHEME + r'(?:\s|["\']|$)))|'
+    r'(?:x-)?api[-_]?key\s*:\s*|'
+    r'(?:x-)?(?:auth|access)[-_]?token\s*:\s*'
+    r'))'
+)
+
+_COOKIE = re.compile(
+    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:\s*(?=(?:\\?["\'])?[^\s=;,"\']+=))'
+)
+_COOKIE_MORE = re.compile(r'(?:;[ \t]*|[&|]+)(?=[^\s;&|"\'])')
+
+_LABEL = re.compile(
+    r'(?i)(?<![A-Z0-9_])(?:\\?["\'])?' + _NAME +
+    r'api[-_ ]?key|access[-_ ]?key|client[-_ ]?secret|password|passwd|passphrase|'
+    r'auth[-_ ]?token|token|secret|credentials?'
+    r')(?:\\?["\'])?\s*(?:=\s*|:\s+|:(?=\\?["\']))'
+)
+
+_COMMAND_OPTION = re.compile(
+    r'(?i)\b' + _NAME + r'(?:'
+    r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user|--proxy-user)(?:\s*=\s*|\s*)'
+    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?:(?!//)|'
+    r'sshpass\s+(?:-v\s+)?-p\s*|'
+    r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
+    r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
+    r'))'
+)
+
+_VALUE_PATTERNS = (
+    (_ASSIGNMENT, False),
+    (_FLAG, False),
+    (_HEADER, True),
+    (_COOKIE, True),
+    (_LABEL, False),
+    (_COMMAND_OPTION, True),
+)
+
+_URL_USER = r'(?i)(?P<prefix>\b[a-z][a-z0-9+.-]{0,30}://[^/@\s:"\']*:)'
+
+_CREDENTIAL_URL = re.compile(_URL_USER + r'[^/\s"\']+(?=@)')
+
+_SLASHED_CREDENTIAL_URL = re.compile(
+    _URL_USER + r'(?!\d{1,5}[/?#]|\$\{?\w+(?::-\d+)?\}?/@)[^@\s"\']+(?=@)'
+)
+
+_TOKEN_URL = re.compile(r'(?i)(?P<prefix>\bhttps?://)[A-Z0-9_-]{20,}(?=@)')
 
 _HIGH_CONFIDENCE_KEYS = re.compile(
     r'(?<![A-Za-z0-9_-])(?:'
@@ -53,14 +122,138 @@ _HIGH_CONFIDENCE_KEYS = re.compile(
     r')(?![A-Za-z0-9_-])'
 )
 
+_CONTRACTION = re.compile(r"(?i)(?<=[a-z])'(?=(?:t|s|re|ve|ll|d|m)\b)")
+_ADJOINING = re.compile(r"""["'][^\s;&|<>(),}\]:\\]""")
+_REDACTED = "[REDACTED]"
 
-def _redact_secret_value(match) -> str:
+
+def _enclosing_quotes(text: str) -> list:
+    """Return, per index, the opening-quote index that encloses it, or -1."""
+    contractions = {match.start() for match in _CONTRACTION.finditer(text)}
+    enclosing = []
+    opened = -1
+    index = 0
+    while index < len(text):
+        char = text[index]
+        enclosing.append(opened)
+        if char == "\\" and (opened < 0 or text[opened] == '"') and index + 1 < len(text):
+            enclosing.append(opened)
+            index += 2
+            continue
+        if opened >= 0:
+            if char == text[opened]:
+                opened = -1
+        elif char in "\"'" and index not in contractions:
+            opened = index
+        index += 1
+    enclosing.append(opened)
+    return enclosing
+
+
+def _closing_quote(text: str, start: int, quote: str) -> int:
+    index = start
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+            continue
+        if text[index] == quote:
+            return index
+        index += 1
+    return text.find(quote, start) if quote == "'" else -1
+
+
+def _value_end(text: str, start: int, outer: str) -> int:
+    """Return the end of the shell word or quoted string that begins at start."""
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char.isspace() or char in ";&|":
+            break
+        if index > start and char in ",)}]" and text[index - 1] in "\"'":
+            break
+        if char == "\\" and index + 1 < len(text):
+            if text[index + 1] in "\"'":
+                if index > start:
+                    if outer:
+                        break
+                else:
+                    closing = text.find(text[index:index + 2], index + 2)
+                    if closing >= 0:
+                        return closing + 2
+            index += 2
+            continue
+        if char in "\"'":
+            if index > start and char == outer:
+                break
+            closing = _closing_quote(text, index + 1, char)
+            if closing < 0:
+                return index if char == outer else len(text)
+            index = closing + 1
+            continue
+        index += 1
+    return min(index, len(text))
+
+
+def _redact_baseline(match) -> str:
     prefix = match.group("prefix")
     if match.group("double") is not None:
-        return f'{prefix}"[REDACTED]"'
+        return f'{prefix}"{_REDACTED}"'
     if match.group("single") is not None:
-        return f"{prefix}'[REDACTED]'"
-    return f"{prefix}[REDACTED]"
+        return f"{prefix}'{_REDACTED}'"
+    return prefix + _REDACTED + ("\\" if match.group("bare").endswith("\\") else "")
+
+
+def _innermost_quote(text: str, opened: int, end: int) -> tuple:
+    """Return the position and character of the quote around end, and of its parent."""
+    if opened < 0:
+        return opened, "", ""
+    outer = text[opened]
+    other = "'" if outer == '"' else '"'
+    if text.count(other, opened + 1, end) % 2:
+        return text.rfind(other, opened + 1, end), other, outer
+    return opened, outer, ""
+
+
+def _redacted_value(value: str) -> str:
+    for quote in ('\\"', "\\'", '"', "'"):
+        size = len(quote)
+        if (len(value) >= 2 * size and value.startswith(quote) and value.endswith(quote)
+                and quote not in value[size:-size]):
+            return quote + _REDACTED + quote
+    return _REDACTED
+
+
+def _redact_values(text: str, pattern, whole_argument: bool) -> str:
+    match = pattern.search(text)
+    if match is None:
+        return text
+    enclosing = _enclosing_quotes(text)
+    parts = []
+    copied = 0
+    while match is not None:
+        start = end = match.end()
+        opened, outer, parent = _innermost_quote(text, enclosing[start], match.end("name"))
+        adjoining = _ADJOINING.match(text, start) and text[start + 1] != parent
+        if not outer or text[start:start + 1] != outer:
+            end = _value_end(text, start, outer)
+            if outer and (whole_argument or opened == match.start("name") - 1):
+                end = max(end, _closing_quote(text, start, outer))
+            more = _COOKIE_MORE.match(text, end) if pattern is _COOKIE else None
+            while more is not None:
+                end = _value_end(text, more.end(), outer)
+                more = _COOKIE_MORE.match(text, end)
+        elif adjoining:
+            end = _value_end(text, start, "")
+        if end > start:
+            parts.extend((text[copied:start], _redacted_value(text[start:end])))
+            copied = end
+            if (outer and text[end:end + 1] == outer and _ADJOINING.match(text, end)
+                    and text[end + 1] != parent):
+                parts.extend((text[copied:end + 1], _REDACTED))
+                end = copied = _value_end(text, end + 1, parent)
+        match = pattern.search(text, max(end, match.start() + 1))
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def redact_secrets(text: str) -> str:
@@ -72,14 +265,19 @@ def redact_secrets(text: str) -> str:
         r'(?i)(\b(?:proxy-)?authorization\s*:\s*)(?:AWS4-HMAC-SHA256|Digest)\s+[^\r\n]+',
         r'\g<1>[REDACTED]', text,
     )
-    for pattern in _SECRET_VALUE_PATTERNS:
-        text = pattern.sub(_redact_secret_value, text)
     text = _CREDENTIAL_URL.sub(r'\g<prefix>[REDACTED]', text)
+    for pattern in _BASELINE_PATTERNS:
+        text = pattern.sub(_redact_baseline, text)
+    text = _SLASHED_CREDENTIAL_URL.sub(r'\g<prefix>[REDACTED]', text)
+    for pattern, whole_argument in _VALUE_PATTERNS:
+        text = _redact_values(text, pattern, whole_argument)
+    text = _TOKEN_URL.sub(r'\g<prefix>[REDACTED]', text)
     return _HIGH_CONFIDENCE_KEYS.sub("[REDACTED-KEY]", text)
 
 
 def has_secrets(text: str) -> bool:
     return redact_secrets(text) != text
+
 
 def cmd_secrets_detect() -> None:
     raise SystemExit(0 if has_secrets(sys.stdin.read()) else 1)

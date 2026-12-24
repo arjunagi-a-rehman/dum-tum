@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -268,6 +269,171 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertFalse(fixit_ai.has_secrets(raw))
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_adversarial_matrix_leaks_no_part_of_the_value(self):
+        cases = (
+            "API_KEY=abc'LEAK'",
+            'API_KEY="abc"LEAK',
+            "API_KEY=abc\\ LEAK",
+            "API_KEY=$'one LEAK'",
+            'TOKEN="a\\"b LEAK"',
+            'API_KEY="unterminated LEAK',
+            'API_KEY="first\nLEAK"',
+            "alias x='API_KEY=\"cut off LEAK",
+            'docker run -e "API_KEY=two LEAK" image',
+            "don't print API_KEY='two LEAK'",
+            "PASSWORD+=LEAK",
+            "PGPASSWORD=LEAK psql",
+            "MYSQL_PWD=LEAK mysql",
+            "dbPassword=LEAK",
+            "AccountKey=LEAK;EndpointSuffix=x",
+            "deploy --auth-token LEAK",
+            "deploy --access-token=LEAK",
+            "deploy --github-token LEAK",
+            "deploy --db-password 'two LEAK'",
+            "deploy --secret-key LEAK",
+            "deploy --secret-access-key LEAK",
+            "deploy --passphrase LEAK",
+            "deploy --private-key LEAK",
+            'curl -H "Authorization: ApiKey LEAK"',
+            'curl -H "Authorization: Custom one LEAK"',
+            'curl -H "X-API-Key: one LEAK"',
+            'curl -H "PRIVATE-TOKEN: LEAK"',
+            'curl -H "Cookie: a=b; session=LEAK"',
+            '{"Authorization": "Bearer LEAK"}',
+            'curl -d "{\\"password\\":\\"LEAK\\"}"',
+            "curl -u user:LEAK https://example.com",
+            "curl --user 'user:two LEAK' https://example.com",
+            "sshpass -p LEAK ssh host",
+            "mysql -u root -pLEAK db",
+            "redis://:LEAK@host:6379",
+            "postgres://user:p/LEAK@host/db",
+            "postgres://user:p@LEAK@host/db",
+            "git clone https://LEAKLEAKLEAKLEAKLEAKLEAK@github.com/a/b",
+            "https://example.com/?a=1&access_token=LEAK",
+            "passphrase: LEAK",
+            "https://aws:" + "p" * 2000 + "LEAK@d.example.com/simple/",
+            "https://" + "u" * 300 + ":LEAK@host/x",
+            "tool --clientsecret LEAK",
+            "tool --clientsecret 'two LEAK'",
+            "mysql -uroot--password LEAK db",
+            "a' X-API-Key: \"x' LEAK\"",
+            "a' Authorization: \"x' LEAK\"",
+            "\"Authorization: 'x' LEAK\"",
+            "postgres://u:LEAK-PGPASSWORD=tail@host/db",
+            "postgres://u:LEAKdbPassword=x@host/db",
+            "postgres://u:LEAK-cookie:x@host/db",
+            "postgres://u:LEAK-TOKEN=x@host/db",
+            "Cookie: a=b; session=LEAK",
+            "Cookie: a=b; c=d; session=LEAK; e=LEAK",
+            "Set-Cookie:session=LEAK; Path=/",
+            "Cookie: session='two LEAK'; other=LEAK",
+            '{"Cookie": "session=LEAK"}',
+            "curl -u :LEAK https://example.com",
+            "curl -su user:LEAK https://example.com",
+            "curl -u 'first last:LEAK' https://example.com",
+            "curl -u 'user:abc'LEAK https://example.com",
+            "export \"API_KEY=\"LEAK",
+            "sshpass -v -p LEAK ssh host",
+            "docker exec db mysql -uroot -pLEAK",
+            "Cookie: a=x|y; session=LEAK",
+            "Cookie: a=x&y; session=LEAK",
+            "Cookie: a=b; flag; session=LEAK",
+            "curl -sSfOu user:LEAK https://example.com",
+            "curl -4u user:LEAK https://example.com",
+            'curl -u "$USER":LEAK https://example.com',
+            "curl -u 'user':LEAK https://example.com",
+            "curl -u first\\ last:LEAK https://example.com",
+            "'API_KEY=abc'/LEAK",
+            '"API_KEY="-LEAK',
+            "tool --ask-pass --token LEAK",
+            "PGPASSWORD=\npassword: LEAK",
+            '"token=x"password: "LEAK"',
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                redacted = fixit_ai.redact_secrets(raw)
+                self.assertTrue(fixit_ai.has_secrets(raw))
+                self.assertNotIn("LEAK", redacted)
+                self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+    def test_redaction_keeps_the_surrounding_command(self):
+        cases = (
+            ('curl -H "X-API-Key: a b" -d "foo" url', 'curl -H "X-API-Key: [REDACTED]" -d "foo" url'),
+            ('connect(password="abc", port=1)', 'connect(password="[REDACTED]", port=1)'),
+            ('{"token":"a","b":1}', '{"token":"[REDACTED]","b":1}'),
+            ("Cookie: a=b; c=d next", "Cookie: [REDACTED] next"),
+            ("curl -u 'me:pw' https://x", "curl -u 'me:[REDACTED]' https://x"),
+            ('f("Authorization: x", "y")', 'f("Authorization: [REDACTED]", "y")'),
+            ("a' X-API-Key: \"x' y\" z", "a' X-API-Key: \"[REDACTED]\" z"),
+            ("curl -u me:pw https://x", "curl -u me:[REDACTED] https://x"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), expected)
+
+    def test_secrets_in_neighbouring_aliases_are_all_redacted(self):
+        secrets = (
+            'curl -H "Authorization: Bearer {}" https://x',
+            'curl -H "X-API-Key: {}" https://x',
+            'curl -H "Cookie: s={}" https://x',
+            'docker run -e "API_KEY={}" img',
+            'docker run -e API_KEY="{}" img',
+            'tool "--token={}" run',
+            'tool --auth-token "{}" run',
+            'curl -u "user:{}" https://x',
+            'PGPASSWORD="{}" psql',
+            'curl "https://u:{}@x"',
+        )
+        swap = str.maketrans("'\"", "\"'")
+        for first in secrets + ('grep "API_KEY=" .env',):
+            for second in secrets:
+                for between in ("\n", "\nl='ls -la'\n"):
+                    raw = f"a='{first.format('LEAK1')}'{between}b='{second.format('LEAK2')}'\nc='git status'"
+                    for text in (raw, raw.translate(swap)):
+                        with self.subTest(text=text):
+                            redacted = fixit_ai.redact_secrets(text)
+                            self.assertNotIn("LEAK", redacted)
+                            self.assertEqual(redacted.count("\n"), text.count("\n"))
+                            self.assertIn("git status", redacted)
+
+    def test_ordinary_commands_are_not_mistaken_for_credentials(self):
+        for raw in (
+            "docker run -u 1000:1000 image",
+            'grep "password=" file.txt',
+            "ansible-playbook --private-key ~/.ssh/id_rsa site.yml",
+            "psql --no-password db",
+            "curl http://localhost:3000/@scope/pkg",
+            "git clone https://user@bitbucket.org/a/b",
+            "git clone git@github.com:a/b",
+            "PWD=/tmp OLDPWD=/tmp make",
+            "mysql -u root -p db",
+            "cd /tmp; pwd",
+            "bypass=1",
+            "docker run --name mysql -p3306:3306 -d mysql:8",
+            "docker run --name mysql -p127.0.0.1:3306:3306 -d mysql:8",
+            "mysql -h db -P3306",
+            "npm run cookie:clear",
+            "docker run --name mysql -p3306 mysql",
+            "find . -name mysql -print",
+            'git commit -m "cookie: fix parse"',
+            "ansible-playbook --ask-pass x.yml",
+            "curl -fsSLu http://localhost:3000",
+            "http://localhost:${PORT:-3000}/@scope/pkg",
+            "https://localhost:8080/users/bob@example.com",
+            "https://example.com:443?next=/@scope/pkg",
+            "http://localhost:$PORT/@scope/pkg",
+            "tool --private-key keys/id.pem",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_repetitive_input_is_redacted_in_bounded_time(self):
+        started = time.monotonic()
+        for chunk in ("--a-", "A_", "curl -u ", "http://", "a://b:", "API_KEY='", "pass",
+                      "Cookie:a=b;", "a://", "--password-"):
+            fixit_ai.redact_secrets(chunk * (8000 // len(chunk)))
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_multiple_values_are_fully_redacted(self):
         raw = "API_KEY='first value' password: \"second value\" https://u:third@host/x"
