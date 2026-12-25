@@ -69,7 +69,7 @@ _HEADER = re.compile(
 )
 
 _COOKIE = re.compile(
-    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:\s*(?=(?:\\?["\'])?[^\s=;,"\']+=))'
+    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=\ufdd0|(?:\\?["\'])?[^\s=;,"\']+=))'
 )
 _COOKIE_MORE = re.compile(r'(?:;[ \t]*|[&|]+)(?=[^\s;&|"\'])')
 
@@ -83,7 +83,8 @@ _LABEL = re.compile(
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
-    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?:(?!//)|'
+    r'(?:(?=\ufdd0)|'
+    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?:(?!//))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
@@ -134,7 +135,8 @@ _ALIAS = re.compile(
     r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.|\$(?!')|[^\s'\"\\$])+(?<!=)(?:\n|\Z)"
 )
 _KEPT_ESCAPE = "\ufdd2"
-_SET_ASIDE = re.compile("\ufdd0([0-9]{1,6})\ufdd1")
+_SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd1")
+_RESERVED = re.compile("[\ufdd0-\ufdd2]")
 _ADJOINING = re.compile(r"""["'][^\s;&|<>(),}\]:\\]""")
 _DOUBLE_ESCAPES = {'"': '"', "\\": "\\"}
 _ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
@@ -279,7 +281,11 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
 
 
 def _unescape(text: str, escapes: dict) -> str:
-    return re.sub(r"(?s)\\(.)", lambda escape: escapes.get(escape[1], _KEPT_ESCAPE + escape[0]), text)
+    def decode(escape):
+        kept = escape[0] if escape[1] in "'\"" else _KEPT_ESCAPE + escape[0]
+        return escapes.get(escape[1], kept)
+
+    return re.sub(r"(?s)\\(.)", decode, text)
 
 
 def _redact_nested_quotes(match, set_aside: list) -> str:
@@ -341,19 +347,19 @@ def _redact(text: str, quoted: bool) -> str:
         text = _redact_values(text, pattern, whole_argument, quoted)
     text = _TOKEN_URL.sub(r'\g<prefix>[REDACTED]', text)
     text = _HIGH_CONFIDENCE_KEYS.sub("[REDACTED-KEY]", text)
-    return _SET_ASIDE.sub(
-        lambda match: set_aside[int(match[1])] if int(match[1]) < len(set_aside) else match[0], text)
+    return _SET_ASIDE.sub(lambda match: set_aside[int(match[1])], text)
 
 
 def redact_secrets(text: str) -> str:
     """Redact each leading line of `alias` output by itself, then the remaining text."""
+    text = _RESERVED.sub("", text)
     parts = []
     start = 0
     while start < len(text) and (match := _ALIAS.match(text, start)):
         parts.append(_redact(match[0], False))
         start = match.end()
     parts.append(_redact(text[start:], False))
-    return "".join(parts).replace(_KEPT_ESCAPE, "")
+    return _RESERVED.sub("", "".join(parts))
 
 
 def has_secrets(text: str) -> bool:

@@ -495,6 +495,19 @@ class TestSecretRedaction(unittest.TestCase):
                     self.assertIn("\nalias b='", redacted)
                     self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
 
+    def test_nested_secret_does_not_hide_another_from_the_text_before_it(self):
+        for raw in (
+            'curl -u "$(vault read --token \\"x\\"):LEAK" https://x',
+            'curl --user "me:LEAK --token \\"x\\"" https://x',
+            'Cookie: "s=LEAK; token=\\"x\\""',
+            "curl -H Cookie:\\ 'token='\\''x'\\''; s=LEAK' https://x",
+            'curl -d "{\\\'password\\\': \\\'LEAK\\\', \\"token\\": \\"x\\"}" https://x',
+            "tool $'{\\\"password\\\": \\\"LEAK\\\", \\'token\\': \\'x\\'}'",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
     def test_text_around_a_nested_secret_is_preserved(self):
         cases = (
             ("a='PGPASSWORD='\\''x y'\\'' psql; git status'",
