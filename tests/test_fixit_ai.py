@@ -702,6 +702,12 @@ class TestSecretRedaction(unittest.TestCase):
             """curl -d '{"password":"'$(cat f)'LEAK"}' h""",
             """curl -d '{"password":"'`cat f`'LEAK"}' h""",
             "curl --token=$(cat f)LEAK h",
+            "kill `pgrep -f token=k1`; mysql -h `hostname` -u root -pLEAK db",
+            "T=`login --password k1`; curl h/`date +%F` -u me:LEAK",
+            "use `--password k1` not `mysql -u root -pLEAK db`",
+            "curl -H 'X-Api-Key: k1' \\\n  -u me:LEAK https://example.com",
+            "mysql -h x \\\n  -pLEAK db",
+            "sshpass \\\n  -p LEAK ssh h",
             r"""curl -d "{\"user\":\""$U"\",\"password\":\"two LEAK\"}" h""",
             r"""curl -d "{\"password\":\""LEAK"\"}" h""",
             """sh -c 'curl -H '"'"'X-Api-Key: two LEAK'"'"' h'""",
@@ -717,6 +723,12 @@ class TestSecretRedaction(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertTrue(fixit_ai.has_secrets(text))
                     self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
+    def test_login_on_a_continued_line_of_a_multiline_alias_is_redacted(self):
+        for text in (r"""a=$'curl -H "X-Api-Key: k1" \\\n  -u me:LEAK https://h'""",
+                     r"""a=$'export TOKEN="k1"; mysql -h x \\\n  -pLEAK db'"""):
+            with self.subTest(text=text):
+                self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
 
     def test_alias_that_was_cut_off_is_dropped(self):
         whole = "alias a='git status'\n"

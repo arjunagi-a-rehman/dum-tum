@@ -4,7 +4,7 @@ import sys
 _BASELINE_VALUE = (
     r'(?s:"(?P<double>(?:\\.|[^"\\\r\n])*)"|'
     r"'(?P<single>(?:\\.|[^'\\\r\n])*)'|"
-    r'(?P<bare>(?:\$\([^()"\'\r\n]*\)|`[^`"\'\r\n]*`|[^\s;&|"\'])+))'
+    r'(?P<bare>(?:\$\([^()"\'\r\n]*\)|[^\s;&|"\'`])+))'
 )
 
 _BASELINE_PATTERNS = (
@@ -84,13 +84,13 @@ _WORD_END = r'(?=(?:\[REDACTED\])*(?:[\s;&|)`]|$))'
 
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
-    r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
+    r'curl\b(?:\\\n|[^\r\n;&|]){0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
     r'(?:(?=(?:"[^"\r\n:\ufdd3]*"|\'[^\'\r\n:\ufdd3]*\'|\\.|[^\s:"\'\\\ufdd3])*(?:"[^"\r\n:\ufdd3]*|\'[^\'\r\n:\ufdd3]*)?\ufdd3)|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
     r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\']' + _WORD_END + r')|'
     r'\\?:(?!//|["\']\[REDACTED\]["\']' + _WORD_END + r'|\[REDACTED\](?:["\'\s]|$))))|'
-    r'sshpass\s+(?:-v\s+)?-p\s*|'
-    r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
+    r'sshpass(?:\s|\\\n)+(?:-v(?:\s|\\\n)+)?-p\s*|'
+    r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b(?:\\\n|[^\r\n;&|]){0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
     r'(?:(?=(?-i:rint(?:0|f|x)?|rune|ath|erm|v)(?P<option>\'\\\'\'{0,2}|\\"|["\']?)(?:[\s;&|)`]|$)))?'
     r'))'
@@ -161,6 +161,7 @@ _HAS_COLON = "\ufdd3"
 _HAS_EQUALS = "\ufde8"
 _SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd3?\ufde8?\ufdd1")
 _ANSI_REST = re.compile(r"(?s)'(?:\\.|[^'\\])*'")
+_BACKTICK = re.compile(r"(?s)\\.|(`)")
 _BACKTICKS = re.compile(r"(?s)`(?:\\.|[^`\\])*`")
 _MAX_DEPTH = 20
 _ESCAPED_MARKS = "".join(chr(0xfdd4 + depth) for depth in range(_MAX_DEPTH))
@@ -216,9 +217,10 @@ def _closing_quote(text: str, start: int, quote: str) -> int:
 def _value_end(text: str, start: int, outer: str) -> int:
     """Return the end of the shell word or quoted string that begins at start."""
     index = start
+    in_backticks = _BACKTICK.findall(text, 0, start).count("`") % 2 == 1
     while index < len(text):
         char = text[index]
-        if char.isspace() or char in ";&|":
+        if char.isspace() or char in ";&|" or char == "`" and in_backticks:
             break
         if index > start and char in ",)}]" and text[index - 1] in "\"'":
             break
@@ -561,6 +563,10 @@ def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
     return original[:size] + _set_aside(original[size:end], inner + ":=", set_aside) + original[end:]
 
 
+def _mark_literal(text: str, mark: str) -> str:
+    return re.sub("[$`]", lambda char: mark + char[0], text)
+
+
 def _redact_joined_word(match, set_aside: list, depth: int) -> tuple:
     """Redact a quoted word and the pieces that adjoin it as the one word a shell makes of them.
 
@@ -577,10 +583,9 @@ def _redact_joined_word(match, set_aside: list, depth: int) -> tuple:
         if piece["double"] is not None:
             decoded.append(_unescape_double(piece["double"], mark, True))
         elif piece["ansi"] is not None:
-            decoded.append(_unescape(piece["ansi"], _ANSI_ESCAPES))
+            decoded.append(_mark_literal(_unescape(piece["ansi"], _ANSI_ESCAPES), mark))
         elif piece["single"] is not None or piece["escaped"] is not None:
-            literal = piece["single"] if piece["escaped"] is None else piece["escaped"]
-            decoded.append(re.sub("[$`]", lambda char: mark + char[0], literal))
+            decoded.append(_mark_literal(piece["single"] if piece["escaped"] is None else piece["escaped"], mark))
         else:
             decoded.append(piece[0])
     inner = "".join(decoded)
