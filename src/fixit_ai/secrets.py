@@ -69,7 +69,7 @@ _HEADER = re.compile(
 )
 
 _COOKIE = re.compile(
-    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=\ufdd0|(?:\\?["\'])?[^\s=;,"\']+=))'
+    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=(?:"[^"\r\n=]*"|\'[^\'\r\n=]*\'|[^\s=;,"\'\ufdd0])*\ufdd0|(?:\\?["\'])?[^\s=;,"\']+=))'
 )
 _COOKIE_MORE = re.compile(r'(?:;[ \t]*|[&|]+)(?=[^\s;&|"\'])')
 
@@ -83,8 +83,8 @@ _LABEL = re.compile(
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
-    r'(?:(?=\ufdd0)|'
-    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?:(?!//))|'
+    r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*\ufdd0)|'
+    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?\\?:(?!//))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
@@ -282,7 +282,7 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
 
 def _unescape(text: str, escapes: dict) -> str:
     def decode(escape):
-        kept = escape[0] if escape[1] in "'\"" else _KEPT_ESCAPE + escape[0]
+        kept = escape[0] if escape[1] in "'\" \t\n" else _KEPT_ESCAPE + escape[0]
         return escapes.get(escape[1], kept)
 
     return re.sub(r"(?s)\\(.)", decode, text)
