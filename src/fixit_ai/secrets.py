@@ -4,7 +4,7 @@ import sys
 _BASELINE_VALUE = (
     r'(?s:"(?P<double>(?:\\.|[^"\\\r\n])*)"|'
     r"'(?P<single>(?:\\.|[^'\\\r\n])*)'|"
-    r'(?P<bare>[^\s;&|"\']+))'
+    r'(?P<bare>(?:\$\([^()"\'\r\n]*\)|`[^`"\'\r\n]*`|[^\s;&|"\'])+))'
 )
 
 _BASELINE_PATTERNS = (
@@ -142,9 +142,14 @@ _ESCAPED_STRING = re.compile(
 )
 _CONTRACTION = re.compile(r"(?i:(?<=[a-z])'(?=(?:t|s|re|ve|ll|d|m)\b))")
 _QUOTED_WORD = re.compile(
-    r'(?s)"(?P<double>(?:\\.|[^"\\\r\n])*)"|' + _CONTRACTION.pattern +
+    r'(?s)"(?P<double>(?:\\.|[^"\\])*)"|' + _CONTRACTION.pattern +
     r"|\$'(?P<ansi>(?:\\.|[^'\\])*)'?|(?P<word>(?:'[^']*'|\\')+(?:'[^']*\Z)?)|\\."
 )
+_JOINED_PIECE = re.compile(
+    r'(?s)"(?P<double>(?:\\.|[^"\\])*)"|\$\'(?P<ansi>(?:\\.|[^\'\\])*)\'|\'(?P<single>[^\']*)\'|\\(?P<escaped>.)|'
+    r'\$\([^()"\'\r\n]*\)|`[^`"\'\r\n]*`|\$\{[^{}"\'\s]*\}|[^\s;&|<>()"\'\\`]'
+)
+_ANY_REDACTED = re.compile(r"(?:[\"']*\[REDACTED\][\"']*)+")
 _ALIAS_START = (
     r"(?s)(?:alias (?:-- )?)?(?:'[^']*'|\\.|[^\s'\"\\=])+="
     r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.|\$(?!')|[^\s'\"\\$])"
@@ -163,8 +168,13 @@ _RESERVED = re.compile("[\ufdd0-\ufdef]")
 _ADJOINING = re.compile(r"""["'][\ufdd4-\ufdef]*[^\s;&|<>(),}\]:\\\ufdd4-\ufdef]""")
 _ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
 _OPENS_WORD = re.compile(r"""(?:^|\W|["'][^\s"']*|\$\w+|(?:^|\s)-\w)\Z""")
-_WORD_BOUNDARY = re.compile(r"[\s;&|)`]|\[REDACTED\]|\Z")
+_WORD_BOUNDARY = re.compile(r"[\s;&|)]|\[REDACTED\]|\Z")
 _REDACTED = "[REDACTED]"
+
+
+class _SetAside(list):
+    """Contents taken out of the text, and whether joined words still have to be checked."""
+    check_joined = True
 
 
 def _enclosing_quotes(text: str) -> list:
@@ -212,6 +222,15 @@ def _value_end(text: str, start: int, outer: str) -> int:
             break
         if index > start and char in ",)}]" and text[index - 1] in "\"'":
             break
+        if char == "`" or text.startswith("$(", index):
+            if char == "`":
+                rest = _BACKTICKS.match(text, index)
+                closing = rest.end() - 1 if rest else -1
+            else:
+                closing = _substitution_end(text, index + 2)
+            if closing >= 0 and not (outer and outer in text[index:closing]):
+                index = closing + 1
+                continue
         if char == "\\" and index + 1 < len(text):
             if text[index + 1] in "\"'":
                 if index > start:
@@ -254,7 +273,7 @@ def _redact_baseline(match, enclosing: list) -> str:
     opened = enclosing[start]
     if match.group("bare") is None and opened >= 0 and _opens_word(match.string, opened):
         outer = match.string[opened]
-        if outer != match.string[start] and match.string.find(outer, start, match.end()) >= 0:
+        if match.string.find(outer, start, match.end()) >= 0:
             return match.group()
     if match.group("double") is not None:
         return f'{prefix}"{_REDACTED}"'
@@ -316,10 +335,17 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
                 end = _value_end(text, more.end(), outer)
                 more = _COOKIE_MORE.match(text, end)
         elif adjoining:
+            certain = _opens_word(text, enclosing[start])
+            if certain and not parent:
+                start += 1
             end = _value_end(text, start, "")
-            closing = _closing_quote(text, start, parent) if parent else -1
-            if closing >= 0 and _opens_word(text, enclosing[start]):
-                end = min(end, closing)
+            closing = _closing_quote(text, start, parent) if parent and certain else -1
+            if 0 <= closing < end:
+                end = closing
+                if not _WORD_BOUNDARY.match(text, end + 1):
+                    parts.extend((text[copied:start], _redacted_value(text[start:end]), parent))
+                    start = copied = end + 1
+                    end = _value_end(text, start, "")
         elif parent and text[start + 1:start + 2] == parent and not _WORD_BOUNDARY.match(text, start + 2):
             start += 2
             end = _value_end(text, start, "")
@@ -512,7 +538,8 @@ def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
             inner = "'".join(piece.strip("'") for piece in pieces)
     else:
         return original
-    if not any(mark in inner for mark in (quote, "\\", "\n", "$(", "`")):
+    other = inner.count("'" if quote == '"' else '"')
+    if (other == 0 or other % 2) and not any(mark in inner for mark in (quote, "\\", "\n", "$(", "`")):
         return original
     if _ADJOINING.match(match.string, match.end() - 1):
         return original
@@ -534,9 +561,65 @@ def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
     return original[:size] + _set_aside(original[size:end], inner + ":=", set_aside) + original[end:]
 
 
+def _redact_joined_word(match, set_aside: list, depth: int) -> tuple:
+    """Redact a quoted word and the pieces that adjoin it as the one word a shell makes of them.
+
+    Return the word in double quotes, or an empty string if nothing more was hidden, and the index after it.
+    """
+    text = match.string
+    if not any(match.group("double", "ansi", "word")) or not _ADJOINING.match(text, match.end() - 1):
+        return "", match.end()
+    mark = _ESCAPED_MARKS[depth]
+    decoded = []
+    index = match.start()
+    while piece := _JOINED_PIECE.match(text, index):
+        index = piece.end()
+        if piece["double"] is not None:
+            decoded.append(_unescape_double(piece["double"], mark, True))
+        elif piece["ansi"] is not None:
+            decoded.append(_unescape(piece["ansi"], _ANSI_ESCAPES))
+        elif piece["single"] is not None or piece["escaped"] is not None:
+            literal = piece["single"] if piece["escaped"] is None else piece["escaped"]
+            decoded.append(re.sub("[$`]", lambda char: mark + char[0], literal))
+        else:
+            decoded.append(piece[0])
+    inner = "".join(decoded)
+    unchecked = _SetAside(set_aside)
+    unchecked.check_joined = False
+    redacted = _redact(inner, True, unchecked, depth + 1)
+    if _ANY_REDACTED.sub(_REDACTED, redacted) == _ANY_REDACTED.sub(_REDACTED, inner):
+        return "", index
+    return '"' + _escape_double(redacted, mark, True) + '"', index
+
+
+def _redact_joined_words(text: str, set_aside: list, depth: int) -> str:
+    parts = []
+    copied = 0
+    match = _QUOTED_WORD.search(text)
+    while match is not None:
+        word, end = _redact_joined_word(match, set_aside, depth)
+        if word:
+            parts.extend((text[copied:match.start()], word))
+            copied = end
+        match = _QUOTED_WORD.search(text, end)
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def _restore(text: str, set_aside: list, first: int) -> str:
+    """Put back what was set aside at index first or later."""
+    restored = None
+    while restored != text:
+        restored = text
+        text = _SET_ASIDE.sub(
+            lambda match: set_aside[int(match[1])] if int(match[1]) >= first else match[0], text)
+    return text
+
+
 def _redact(text: str, quoted: bool, set_aside: list, depth: int) -> str:
     first = len(set_aside)
     text = _redact_substitutions(text, set_aside, depth)
+    words = len(set_aside)
     if depth > 0 and _hides_misplaced_quotes(text, quoted, set_aside, depth):
         return _REDACTED
     text = _QUOTED_WORD.sub(lambda match: _redact_nested_quotes(match, set_aside, depth), text)
@@ -562,16 +645,14 @@ def _redact(text: str, quoted: bool, set_aside: list, depth: int) -> str:
                 break
     text = _TOKEN_URL.sub(r'\g<prefix>[REDACTED]', text)
     text = _HIGH_CONFIDENCE_KEYS.sub("[REDACTED-KEY]", text)
-    restored = None
-    while restored != text:
-        restored = text
-        text = _SET_ASIDE.sub(
-            lambda match: set_aside[int(match[1])] if int(match[1]) >= first else match[0], text)
-    return text
+    text = _restore(text, set_aside, words)
+    if set_aside.check_joined and depth < _MAX_DEPTH:
+        text = _redact_joined_words(text, set_aside, depth)
+    return _restore(text, set_aside, first)
 
 
 def redact_secrets(text: str) -> str:
-    return _RESERVED.sub("", _redact(_RESERVED.sub("", text), False, [], 0))
+    return _RESERVED.sub("", _redact(_RESERVED.sub("", text), False, _SetAside(), 0))
 
 
 def redact_aliases(text: str) -> str:
