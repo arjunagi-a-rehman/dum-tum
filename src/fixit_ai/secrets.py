@@ -80,13 +80,15 @@ _LABEL = re.compile(
     r')(?:\\?["\'])?\s*(?:=\s*|:\s+|:(?=(?:\\|\$)?["\']))'
 )
 
+_WORD_END = r'(?=(?:\[REDACTED\])*(?:[\s;&|)`]|$))'
+
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
     r'(?:(?=(?:"[^"\r\n:\ufdd3]*"|\'[^\'\r\n:\ufdd3]*\'|\\.|[^\s:"\'\\\ufdd3])*(?:"[^"\r\n:\ufdd3]*|\'[^\'\r\n:\ufdd3]*)?\ufdd3)|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
-    r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\'](?!["\']?\w))|'
-    r'\\?:(?!//|["\']\[REDACTED\]["\'](?!["\']?\w)|\[REDACTED\](?:["\'\s]|$))))|'
+    r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\']' + _WORD_END + r')|'
+    r'\\?:(?!//|["\']\[REDACTED\]["\']' + _WORD_END + r'|\[REDACTED\](?:["\'\s]|$))))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
@@ -94,10 +96,10 @@ _COMMAND_OPTION = re.compile(
     r'))'
 )
 
-_COMMAND_START = re.compile(
-    r'(?:^|[;&|(){`\n]|(?:=|\s-c\s+)["\'])\s*(?:(?:sudo|exec|command|env|time|nohup|do|then|else)\s+|\w+=[^\s"\']*\s+)*'
-    r'(?:[^\s;&|(){}`"\']*/)?\Z'
+_FILE_COMMAND = re.compile(
+    r'(?:^|[\s"\'/(`])(?:g?find|mkdir)\s(?:\\[()]|[^;&|()`\n])*\Z'
 )
+_RUNS_COMMAND = re.compile(r'\s-(?:exec|ok)(?:dir)?\s')
 
 _VALUE_PATTERNS = (
     (_ASSIGNMENT, False),
@@ -112,8 +114,11 @@ _URL_USER = r'(?P<prefix>\b[a-z][a-z0-9+.-]{0,30}://[^/@\s:"\']*:)'
 
 _CREDENTIAL_URL = re.compile(r'(?i)' + _URL_USER + r'[^/\s"\']+(?=@)')
 
+_PORT_VARIABLE = r'\$(?:(?:\w*_)?PORT|\{(?:(?:\w*_)?PORT(?::?-\d*)?|\w+:?-\d{1,5})\})'
+
 _SLASHED_CREDENTIAL_URL = re.compile(
-    r'(?i)(?!https?://[^/@\s:"\']*:\$(?:(?:\w*_)?PORT|\{(?:(?:\w*_)?PORT(?::?-\d*)?|\w+:?-\d{1,5})\})[/?#])' +
+    r'(?i)(?!https?://(?:(?:localhost|[\d.]+):' + _PORT_VARIABLE + r'[/?#]|'
+    r'[^/@\s:"\']*:' + _PORT_VARIABLE + r'/(?:[^@\s"\']*/)?@))' +
     _URL_USER + r'(?!\d{1,5}[/?#]|\$\{?\w+(?::-\d+)?\}?/@)[^@\s"\']+(?=@)'
 )
 
@@ -157,7 +162,8 @@ _ESCAPED_MARKS = "".join(chr(0xfdd4 + depth) for depth in range(_MAX_DEPTH))
 _RESERVED = re.compile("[\ufdd0-\ufdef]")
 _ADJOINING = re.compile(r"""["'][\ufdd4-\ufdef]*[^\s;&|<>(),}\]:\\\ufdd4-\ufdef]""")
 _ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
-_OPENS_WORD = re.compile(r"(?:^|[\s=(;|&:,$]|(?:^|\s)-\w)\Z")
+_OPENS_WORD = re.compile(r"""(?:^|\W|["'][^\s"']*|\$\w+|(?:^|\s)-\w)\Z""")
+_WORD_BOUNDARY = re.compile(r"[\s;&|)`]|\[REDACTED\]|\Z")
 _REDACTED = "[REDACTED]"
 
 
@@ -226,6 +232,8 @@ def _value_end(text: str, start: int, outer: str) -> int:
             if outer and char != outer:
                 enclosing_end = _closing_quote(text, index + 1, outer)
                 if 0 <= enclosing_end and not 0 <= closing < enclosing_end:
+                    if index == start:
+                        return enclosing_end
                     index += 1
                     continue
             if closing < 0:
@@ -236,11 +244,15 @@ def _value_end(text: str, start: int, outer: str) -> int:
     return min(index, len(text))
 
 
+def _opens_word(text: str, quote: int) -> bool:
+    return _OPENS_WORD.search(text[max(0, quote - 64):quote]) is not None
+
+
 def _redact_baseline(match, enclosing: list) -> str:
     prefix = match.group("prefix")
     start = match.end("prefix")
     opened = enclosing[start]
-    if match.group("bare") is None and opened >= 0 and _OPENS_WORD.search(match.string[max(0, opened - 3):opened]):
+    if match.group("bare") is None and opened >= 0 and _opens_word(match.string, opened):
         outer = match.string[opened]
         if outer != match.string[start] and match.string.find(outer, start, match.end()) >= 0:
             return match.group()
@@ -285,8 +297,10 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
         start = end = match.end()
         opened, outer, parent = _innermost_quote(text, enclosing[start], match.end("name"))
         option = match.groupdict().get("option")
-        if option is not None and (option in ("", outer) or "\\" in option) and not _COMMAND_START.search(
-                text, max(0, match.start("name") - 200), match.start("name")):
+        file_command = None if option is None else _FILE_COMMAND.search(
+            text, max(0, match.start("name") - 200), match.start("name"))
+        if (file_command and (option in ("", outer) or "\\" in option)
+                and not _RUNS_COMMAND.search(text, file_command.start(), start)):
             match = pattern.search(text, end)
             continue
         adjoining = _ADJOINING.match(text, start) and text[start + 1] != parent
@@ -302,6 +316,12 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
                 end = _value_end(text, more.end(), outer)
                 more = _COOKIE_MORE.match(text, end)
         elif adjoining:
+            end = _value_end(text, start, "")
+            closing = _closing_quote(text, start, parent) if parent else -1
+            if closing >= 0 and _opens_word(text, enclosing[start]):
+                end = min(end, closing)
+        elif parent and text[start + 1:start + 2] == parent and not _WORD_BOUNDARY.match(text, start + 2):
+            start += 2
             end = _value_end(text, start, "")
         if end > start:
             parts.extend((text[copied:start], _redacted_value(text[start:end])))

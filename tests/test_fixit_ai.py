@@ -370,6 +370,11 @@ class TestSecretRedaction(unittest.TestCase):
             'mysql -pv" LEAK" db',
             "mysql -prune')LEAK' db",
             "postgres://u:$PORT/LEAK@host/db",
+            "http://user:$PORT/LEAK@host",
+            "http://user:${PASS:-3000}/LEAK@host",
+            'curl -u "me:[REDACTED]"/LEAK https://example.com',
+            'curl -u "me:[REDACTED]"' "'-LEAK' https://example.com",
+            'curl -u "me:[REDACTED]"" LEAK" https://example.com',
             "postgres://u:${PASS:-1234}/LEAK@host/db",
             "postgres://u:$PASS/LEAK@host/db",
             "postgres://u:$passport/LEAK@host/db",
@@ -671,9 +676,32 @@ class TestSecretRedaction(unittest.TestCase):
 
     def test_mysql_password_that_looks_like_a_find_option_is_redacted(self):
         for raw in ("mysql -prune db", "sudo /usr/bin/mysql -u root -pv", "cd x; PORT=1 mysqldump -path db",
-                    "a='mysql -prune db'", "sh -c 'mysql -prune db'"):
+                    "a='mysql -prune db'", "sh -c 'mysql -prune db'", "sudo -u root mysql -prune db",
+                    "ssh h mysql -prune db", 'A="b c" mysql -prune db',
+                    "find /etc/mysql -exec mysql -prune db \\;"):
             with self.subTest(raw=raw):
                 self.assertIn("-p[REDACTED]", fixit_ai.redact_secrets(raw))
+
+    def test_secrets_near_values_spliced_into_quoted_json_are_redacted(self):
+        body = """curl -d '{"user":"'"$U"'","password":"'"$P"'"}' h"""
+        for raw in (
+            body + '; ssh h "mysql -u root -pLEAK db"',
+            body + '; sshpass -p "a LEAK" ssh h',
+            body[:-1] + '-u "me:pa LEAK" https://example.com',
+            """curl -d '{"password":"'"LEAK"'"}' h""",
+            """curl -d '{"password":"'LEAK'"}' h""",
+            """curl -d '{"password":"'"$P"'LEAK"}' h""",
+            """curl -d '{"user":"'"$U"'","password":"two LEAK'"$P"'"}' h""",
+            """jq -n '{"token":"'LEAK'", "password":"'"$P"'"}' | sshpass -p "a LEAK" ssh h""",
+            """mysql -e 'token="'LEAK'", secret="'"$P"'two LEAK"' f""",
+            """sed -i 's/a="'"$U"'" password=".*"/password="'"$P"'"/' f; ssh h 'mysql -u root -pLEAK db'""",
+            """grep "^"'token="' f; curl -H "Cookie: sid=LEAK" h""",
+            """grep $x'password="' f; ssh h "mysql -u root -pLEAK db\"""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'", "a='" + raw.replace("'", "''") + "'"):
+                with self.subTest(text=text):
+                    self.assertTrue(fixit_ai.has_secrets(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
 
     def test_alias_that_was_cut_off_is_dropped(self):
         whole = "alias a='git status'\n"
@@ -738,6 +766,9 @@ class TestSecretRedaction(unittest.TestCase):
             "find /etc/mysql -print0|xargs -0 ls",
             "find . -path ./mysql -prune -o -print",
             "find /var/lib/mysql -perm 644",
+            "sudo -u root find /etc/mysql -print",
+            "find / \\( -path /var/lib/mysql -o -path /proc \\) -prune -o -print",
+            "x=$(find /etc/mysql -print)",
             'echo "$(find /etc/mysql -print)"',
             "mkdir /srv/mysql -pv",
             'curl --user-agent="Mozilla/5.0 (X11; rv:10)" https://example.com',
