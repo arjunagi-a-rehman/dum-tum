@@ -316,9 +316,7 @@ _fx_ai_user_payload() {
 
 _fx_confirm_ai_send() {
   [[ -t 2 ]] || return 1
-  case "${FX_AI_CONFIRM:-never}" in
-    never|once) return 0 ;;
-  esac
+  [[ "${FX_AI_CONFIRM:-never}" != never ]] || return 0
   local key
   key="$(printf 'AI request to %s:\n%s\n[y] send  [n] cancel ' \
     "${FX_PROVIDER:-openrouter}" "$_FX_APPROVED_PAYLOAD" | python3 "$_FX_AI_PY" tty-choice)" || return 1

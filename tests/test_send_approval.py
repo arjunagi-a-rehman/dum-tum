@@ -91,7 +91,7 @@ class SendApprovalTest(unittest.TestCase):
 
     def test_sends_without_asking_by_default(self):
         for session in self.sessions():
-            for setting in ("unset FX_AI_CONFIRM", "FX_AI_CONFIRM=''", "FX_AI_CONFIRM=never", "FX_AI_CONFIRM=once"):
+            for setting in ("unset FX_AI_CONFIRM", "FX_AI_CONFIRM=''", "FX_AI_CONFIRM=never"):
                 session.command(setting)
                 output = self.go_straight(session)
                 self.assertIn("…asking openai", output)
@@ -100,7 +100,7 @@ class SendApprovalTest(unittest.TestCase):
             self.go_straight(session, "fix")
             (self.work / "ghp_abcdefghijklmnopqrstuvwxyz0123456789").touch()
             self.go_straight(session)
-            self.assertEqual(self.sent(), ["openai"] * 7)
+            self.assertEqual(self.sent(), ["openai"] * 6)
 
     def test_known_secret_shapes_are_still_blocked(self):
         for session in self.sessions():
@@ -112,12 +112,16 @@ class SendApprovalTest(unittest.TestCase):
 
     def test_always_asks_every_time(self):
         for session in self.sessions():
-            for value in ("always", "Always", "1"):
+            for value in ("always", "Always", "once"):
                 session.command(f"FX_AI_CONFIRM={value}")
                 output = self.approve(session)
                 self.assertIn("AI request to openai", output)
                 self.assertIn('"task": "' + ENGLISH + '"', output)
-            self.cancel(session)
+            secret = self.work / "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+            secret.touch()
+            output = self.cancel(session)
+            self.assertIn("[REDACTED", output)
+            self.assertNotIn(secret.name, output)
             self.assertEqual(self.sent(), ["openai"] * 3)
 
     def test_no_terminal_means_nothing_is_sent(self):
