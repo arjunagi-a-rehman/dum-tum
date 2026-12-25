@@ -344,31 +344,27 @@ def _escaped_quotes(text: str) -> list:
     return [match.end() - 1 for match in re.finditer(r'(\\*)"', text) if len(match[1]) % 2]
 
 
-def _has_misplaced_quotes(text: str) -> bool:
-    """Return whether an escaped double quote is outside all quotes, with or without nested backticks."""
-    for view in (text, _BACKTICKS.sub(lambda match: "x" * len(match[0]), text)):
-        escaped = _escaped_quotes(view)
-        if escaped:
-            enclosing = _enclosing_quotes(view)
-            if any(enclosing[index] < 0 for index in escaped):
-                return True
-    return False
+def _hides_misplaced_quotes(text: str, quoted: bool, set_aside: list, depth: int) -> bool:
+    """Return whether text escapes double quotes outside all quotes and holds a secret without the escapes."""
+    escaped = _escaped_quotes(text)
+    if not escaped or depth >= _MAX_DEPTH:
+        return False
+    enclosing = _enclosing_quotes(text)
+    if all(enclosing[index] >= 0 for index in escaped):
+        return False
+    unescaped = _unescape_double(text, "", True)
+    return _redact(unescaped, quoted, set_aside, depth + 1) != unescaped
 
 
-def _redact_substitution(text: str, backticks: bool, in_double: bool, set_aside: list, depth: int) -> str:
-    """Redact a substitution's contents, or hide them all when it is unclear what their quotes mean."""
-    escaped = len(_escaped_quotes(text))
-    unescapes = backticks and in_double
-    unclear = escaped > 0 and (
-        escaped % 2 == 1 or escaped < text.count('"') if unescapes else _has_misplaced_quotes(text))
-    if not backticks and not unclear:
-        return _redact(text, False, set_aside, depth + 1)
+def _redact_backticks(text: str, in_double: bool, set_aside: list, depth: int) -> str:
+    """Redact inside backticks, or hide them all when it is unclear what their quotes mean."""
+    escaped = len(_escaped_quotes(text)) if in_double else 0
+    unclear = escaped > 0 and (escaped % 2 == 1 or escaped < text.count('"'))
     mark = _ESCAPED_MARKS[depth]
-    quote = unescapes or unclear
-    inner = _unescape_double(text, mark, quote)
+    inner = _unescape_double(text, mark, escaped > 0)
     redacted = _redact(inner, False, set_aside, depth + 1)
     if redacted != inner:
-        return _REDACTED if unclear else _escape_double(redacted, mark, quote and escaped > 0)
+        return _REDACTED if unclear else _escape_double(redacted, mark, escaped > 0)
     return _redact(text, False, set_aside, depth + 1) if unclear else text
 
 
@@ -434,7 +430,10 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
             else:
                 end = after = _substitution_end(text, start)
             if end >= 0 and ("'" in text[start:end] or '"' in text[start:end]):
-                contents = _redact_substitution(text[start:end], char == "`", in_double, set_aside, depth)
+                if char == "`":
+                    contents = _redact_backticks(text[start:end], in_double, set_aside, depth)
+                else:
+                    contents = _redact(text[start:end], False, set_aside, depth + 1)
                 set_aside.append(contents)
                 colon = _HAS_COLON if re.search(r":(?!//)", text[start:end]) else ""
                 parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}{colon}\ufdd1"))
@@ -496,6 +495,8 @@ def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
 def _redact(text: str, quoted: bool, set_aside: list, depth: int) -> str:
     first = len(set_aside)
     text = _redact_substitutions(text, set_aside, depth)
+    if depth > 0 and _hides_misplaced_quotes(text, quoted, set_aside, depth):
+        return _REDACTED
     text = _QUOTED_WORD.sub(lambda match: _redact_nested_quotes(match, set_aside, depth), text)
     text = re.sub(
         r'(?i)(["\'])(\b(?:proxy-)?authorization\s*:\s*)(?:AWS4-HMAC-SHA256|Digest)\s+(?:\\.|(?!\1)[^\\\r\n])*\1',
