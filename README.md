@@ -41,9 +41,9 @@ Every other terminal fixer makes you *ask* for help. That's the friction — you
 | Copilot CLI | `gh copilot suggest "..."` |
 | **dum-tum** | **you just type. Enter.** |
 
-dum-tum hooks `accept-line` — the moment you press Enter, before your shell rejects anything. Typos get fixed locally and instantly. Plain English that starts with an unknown command can be offered to AI. You see the suggested command, and nothing runs until you press Enter. Everything else runs exactly as it always did.
+dum-tum hooks `accept-line` — the moment you press Enter, before your shell rejects anything. Typos get fixed locally and instantly. Plain English that starts with an unknown command can be offered to AI. You see the suggested command, and nothing runs until you confirm it. Everything else runs exactly as it always did.
 
-When an AI suggestion needs confirmation, Enter submits it through your shell's normal line editor, `e` leaves it in the buffer for editing, and `n` cancels it.
+When an AI suggestion needs confirmation, Enter or `y` runs it through your shell's normal line editor, `e` leaves it in the buffer for editing, and `n`, Esc, or Ctrl-C cancels it. Other keys do nothing.
 
 The second difference: **it doesn't demand another API key.** Supported `opencode` and `claude` (Claude Code) versions can use your existing login. Antigravity is also available with an explicit warning because it lacks a verified no-tools boundary; Codex is currently refused. OpenRouter is there if you'd rather bring a key. Local-only mode works with no AI at all.
 
@@ -127,8 +127,8 @@ Requires `python3`, `curl`, and either zsh or Bash 4+.
 This tool runs things in your shell. That deserves a straight answer about what it will and won't do.
 
 - **Only read-only commands auto-run.** `ls`, `cat`, `pwd` and friends. Everything else asks.
-- **AI output never auto-runs.** Ever. It always waits for Enter.
-- **Failed-command AI is off by default.** Set `FX_AI_ON_FAIL=1` to offer AI help for eligible failures. The suggested command always needs a fresh Enter to run.
+- **AI output never auto-runs.** Ever. It always waits for Enter or `y`.
+- **Failed-command AI is off by default.** Set `FX_AI_ON_FAIL=1` to offer AI help for eligible failures. The suggested command always needs a fresh Enter or `y` to run.
 - **AI requests are sent without asking.** With an AI provider configured, most lines of two or more words that do not start with a known command go to it, and so does a single unknown word with no close match. That includes a sentence or a password typed at the prompt by mistake, unless it looks like a known secret shape. To see and approve every request first, set `FX_AI_CONFIRM=always`. To send nothing, set `FX_PROVIDER=none`.
 - **Known secret shapes are blocked or redacted** before AI calls. This includes quoted, spaced, or partly quoted secret assignments; password, token, secret, and API-key flags and labels; authorization, API-key, and cookie headers; `curl -u`, `sshpass -p`, and `mysql -p` passwords; credentials embedded in URLs; and high-confidence provider-key formats such as `sk-…`, GitHub, AWS, Google, Slack, and GitLab tokens.
 - **Local mode is fully offline.** Nothing leaves your machine, period.

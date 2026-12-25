@@ -47,7 +47,7 @@ _fx_accept_line() {
       elif (( resolve_rc != 0 && ! _FX_ZLE_RESOLVED )); then
         BUFFER="$full"
       fi
-      zle reset-prompt
+      zle -I
       zle end-of-line
     fi
     return

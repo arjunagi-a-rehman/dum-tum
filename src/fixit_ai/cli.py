@@ -16,7 +16,7 @@ from .tty import cmd_tty_choice
 def main() -> None:
     mode = sys.argv[1] if len(sys.argv) > 1 else "extract"
     if mode == "tty-choice":
-        cmd_tty_choice()
+        cmd_tty_choice(*sys.argv[2:3])
     elif mode == "command-check":
         raise SystemExit(0 if command_is_display_safe(sys.stdin.read()) else 1)
     elif mode == "payload":
@@ -59,5 +59,7 @@ def main() -> None:
         cmd_provider_error(sys.argv[2])
     elif mode == "repair-line":
         cmd_repair_line()
-    else:
+    elif len(sys.argv) == 1:
         cmd_extract()
+    else:
+        raise SystemExit(2)
