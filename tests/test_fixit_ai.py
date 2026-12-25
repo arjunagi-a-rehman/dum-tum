@@ -350,6 +350,9 @@ class TestSecretRedaction(unittest.TestCase):
             "tool --ask-pass --token LEAK",
             "PGPASSWORD=\npassword: LEAK",
             '"token=x"password: "LEAK"',
+            "API_KEY=\nLEAK",
+            "a='ls'\nAPI_KEY=\nLEAK",
+            "a=PGPASSWORD=\nLEAK",
             "curl -H 'Cookie: a=b c=LEAK; it'\\''s=1' https://example.com",
             "'password: one ''LEAK'",
             'a="app --token it\\\\\'sLEAK go"',
@@ -360,6 +363,11 @@ class TestSecretRedaction(unittest.TestCase):
             "mysql -printLEAK db",
             "mysql -path'LEAK' db",
             "curl --user-agent=a:b --user me:LEAK https://example.com",
+            "mysql -pv'&LEAK' db",
+            'mysql -pv" LEAK" db',
+            "mysql -prune')LEAK' db",
+            "postgres://u:$PORT/LEAK@host/db",
+            "postgres://u:${PASS:-1234}/LEAK@host/db",
             "postgres://u:$PASS/LEAK@host/db",
             "postgres://u:$passport/LEAK@host/db",
         )
@@ -454,9 +462,51 @@ class TestSecretRedaction(unittest.TestCase):
 
         self.assertEqual(
             fixit_ai.redact_secrets("a='app --password '\\''two words'\\'' go'"),
-            "a='app --password [REDACTED] go'",
+            "a='app --password '\\''[REDACTED]'\\'' go'",
         )
         self.assertNotIn("LEAK", fixit_ai.redact_secrets("a='sshpass -p '\\''cut off LEAK"))
+
+    def test_nested_secrets_in_neighbouring_aliases_do_not_expose_each_other(self):
+        def posix(body):
+            return "'" + body.replace("'", "'\\''") + "'"
+
+        commands = (
+            'curl -d "{{\\"user\\": \\"me\\", \\"password\\": \\"{}\\"}}" https://x',
+            'ssh prod "mysql -p{} db"',
+            'watch "sshpass -p {} ssh h"',
+            'echo "$(mysql -p"{}" db)"',
+            "ssh h \"echo 'hi there'; API_KEY='two {}'\"",
+            'curl -u "me:p {}" https://x',
+            "curl -u 'me:it'\\''s{}' https://x",
+            "PGPASSWORD='{}' psql",
+            "sh -c 'curl -H '\\''Authorization: Bearer {}'\\'' x'",
+        )
+        for first in commands:
+            for second in commands:
+                text = "\n".join((
+                    "alias a=" + posix(first.format("LEAK1")),
+                    "alias b=" + posix(second.format("LEAK2")),
+                    "alias st='git status'",
+                ))
+                with self.subTest(text=text):
+                    redacted = fixit_ai.redact_secrets(text)
+                    self.assertNotIn("LEAK", redacted)
+                    self.assertTrue(redacted.endswith("\nalias st='git status'"), redacted)
+                    self.assertIn("\nalias b='", redacted)
+                    self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+    def test_text_around_a_nested_secret_is_preserved(self):
+        cases = (
+            ("a='PGPASSWORD='\\''x y'\\'' psql; git status'",
+             "a='PGPASSWORD='\\''[REDACTED]'\\'' psql; git status'"),
+            ('a="echo \\$HOME; app --token \\"x y\\" go"',
+             'a="echo \\$HOME; app --token \\"[REDACTED]\\" go"'),
+            ("a=$'printf \\e[0m \\\\d\\napp --token \\'x y\\' go'",
+             "a=$'printf \\e[0m \\\\d\\napp --token \\'[REDACTED]\\' go'"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), expected)
 
     def test_nested_quotes_without_secrets_are_unchanged(self):
         for raw in (
