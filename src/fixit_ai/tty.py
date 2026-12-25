@@ -10,14 +10,14 @@ BURST_GAP = 0.05
 QUIET_GAP = 0.5
 
 
-def _read_burst(fd: int, gap: float) -> bytes:
-    data = b""
+def _drain(fd: int, gap: float) -> tuple:
+    found = False
     while select.select([fd], [], [], gap)[0]:
-        chunk = os.read(fd, 64)
-        data += chunk
-        if not chunk or b"\x03" in chunk:
-            break
-    return data
+        chunk = os.read(fd, 4096)
+        if not chunk or b"\x03" in chunk or b"\x04" in chunk:
+            return True, True
+        found = True
+    return found, False
 
 
 def _read_choice(fd: int, accepted: set) -> bytes:
@@ -25,12 +25,12 @@ def _read_choice(fd: int, accepted: set) -> bytes:
         first = os.read(fd, 1).lower().replace(b"\r", b"\n")
         if not first or first in CANCEL_KEYS:
             return b""
-        rest = _read_burst(fd, BURST_GAP)
-        if not rest and first == b"\x1b":
+        more, cancelled = _drain(fd, BURST_GAP)
+        if cancelled or (first == b"\x1b" and not more):
             return b""
-        if not rest and first in accepted:
+        if first in accepted and not more:
             return first
-        if b"\x03" in rest or b"\x03" in _read_burst(fd, QUIET_GAP):
+        if _drain(fd, QUIET_GAP)[1]:
             return b""
 
 

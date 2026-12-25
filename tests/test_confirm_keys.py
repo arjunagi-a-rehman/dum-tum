@@ -82,6 +82,18 @@ class ConfirmKeyTest(unittest.TestCase):
                 session.send("\x03")
                 session.read_until("cancelled\r\n")
 
+    def test_cancel_works_right_after_an_ignored_key(self):
+        for name, session, ask in self.prompts():
+            for key in ("\x03", "\x04"):
+                with self.subTest(shell=name, key=key):
+                    ask()
+                    session.send(" ")
+                    time.sleep(0.2)
+                    session.send(key)
+                    session.read_until("cancelled\r\n")
+                    session.read_until_idle(PROMPT, idle=0.3)
+                    self.assertFalse(self.marker.exists())
+
     def test_shell_loaded_before_an_update_still_has_to_confirm(self):
         helper = shlex.quote(str(ROOT / "src" / "fixit-ai.py"))
         for name, session, ask in self.prompts():
