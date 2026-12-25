@@ -86,7 +86,7 @@ _COMMAND_OPTION = re.compile(
     r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*(?:["\']?\ufdd0|"[^"\r\n:\ufdd3]*\ufdd3))|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
     r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\'])|'
-    r'\\?:(?!//|["\']\[REDACTED\]["\']|\[REDACTED\](?:["\'\s]|$))))|'
+    r'\\?:(?!//|["\']\[REDACTED\]["\'](?!\w)|\[REDACTED\](?:["\'\s]|$))))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
@@ -147,9 +147,9 @@ _SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd3?\ufdd1")
 _ANSI_REST = re.compile(r"(?s)'(?:\\.|[^'\\])*'")
 _BACKTICK_REST = re.compile(r"(?s)(?:\\.|[^`\\])*`")
 _MAX_DEPTH = 20
-_RESERVED = re.compile("[\ufdd0-\ufdd3]")
-_ADJOINING = re.compile(r"""["'][^\s;&|<>(),}\]:\\]""")
-_DOUBLE_ESCAPES = {'"': '"', "\\": "\\"}
+_ESCAPED_MARKS = "".join(chr(0xfdd4 + depth) for depth in range(_MAX_DEPTH))
+_RESERVED = re.compile("[\ufdd0-\ufdef]")
+_ADJOINING = re.compile(r"""["'][\ufdd4-\ufdef]*[^\s;&|<>(),}\]:\\\ufdd4-\ufdef]""")
 _ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
 _REDACTED = "[REDACTED]"
 
@@ -312,6 +312,57 @@ def _unescape(text: str, escapes: dict) -> str:
     return re.sub(r"(?s)\\(.)", decode, text)
 
 
+def _unescape_double(text: str, mark: str, quote: bool) -> str:
+    """Remove one layer of double-quote escapes, putting mark before each `$` or backtick that had one."""
+    def decode(match):
+        slashes = len(match[1])
+        char = match[2]
+        kept = "\\" * (slashes // 2)
+        if slashes % 2 == 0:
+            return kept + char
+        if char and char in "$`":
+            return mark + kept + char
+        if char == '"' and quote:
+            return kept + char
+        return kept + ("" if char and char in "'\" \t\n" else _KEPT_ESCAPE) + "\\" + char
+
+    return re.sub(r"(?s)(\\+)(.?)", decode, text)
+
+
+def _escape_double(text: str, mark: str, quote: bool) -> str:
+    def encode(match):
+        if match[1] is not None:
+            return "\\\\" * len(match[1]) + "\\" + match[2]
+        if len(match[0]) == 2:
+            return "\\"
+        return "\\" + match[0] if match[0] == "\\" or quote else match[0]
+
+    return re.sub(mark + r"(\\*)([$`])|" + _KEPT_ESCAPE + r"\\|[\\\"]", encode, text)
+
+
+def _quotes_are_escaped(text: str) -> bool:
+    quotes = re.findall(r'(\\*)"', text)
+    return bool(quotes) and all(len(slashes) % 2 for slashes in quotes)
+
+
+def _redact_backticks(text: str, in_double: bool, set_aside: list, depth: int) -> str:
+    mark = _ESCAPED_MARKS[depth]
+    quote = in_double and _quotes_are_escaped(text)
+    if in_double and '"' in text and not quote:
+        return _redact(text, False, set_aside, depth + 1)
+    inner = _unescape_double(text, mark, quote)
+    redacted = _redact(inner, False, set_aside, depth + 1)
+    return text if redacted == inner else _escape_double(redacted, mark, quote)
+
+
+def _redact_substitution(text: str, in_double: bool, set_aside: list, depth: int) -> str:
+    if not in_double or not _quotes_are_escaped(text):
+        return _redact(text, False, set_aside, depth + 1)
+    unescaped = text.replace('\\"', '"')
+    redacted = _redact(unescaped, False, set_aside, depth + 1)
+    return text if redacted == unescaped else redacted.replace('"', '\\"')
+
+
 def _substitution_end(text: str, start: int) -> int:
     """Return the index of the parenthesis that closes a $( whose contents begin at start, or -1."""
     closers = [")"]
@@ -327,6 +378,9 @@ def _substitution_end(text: str, start: int) -> int:
                 return index
         elif char == '"':
             closers.append('"')
+        elif char == "`":
+            rest = _BACKTICK_REST.match(text, index + 1)
+            index = rest.end() - 1 if rest else index
         elif text.startswith("$(", index):
             closers.append(")")
             index += 1
@@ -334,7 +388,8 @@ def _substitution_end(text: str, start: int) -> int:
             if char == "(":
                 closers.append(")")
             elif char == "'":
-                index = text.find("'", index + 1)
+                ansi = _ANSI_REST.match(text, index) if text[index - 1:index] == "$" else None
+                index = ansi.end() - 1 if ansi else text.find("'", index + 1)
                 if index < 0:
                     return -1
         index += 1
@@ -364,16 +419,19 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
             start = index + (1 if char == "`" else 2)
             if char == "`":
                 rest = _BACKTICK_REST.match(text, start)
-                end = rest.end() - 1 if rest else -1
+                end = after = rest.end() - 1 if rest else -1
+                while end > start and text[end - 1] in _ESCAPED_MARKS:
+                    end -= 1
             else:
-                end = _substitution_end(text, start)
+                end = after = _substitution_end(text, start)
             if end >= 0 and ("'" in text[start:end] or '"' in text[start:end]):
-                contents = _redact(text[start:end], False, set_aside, depth + 1)
+                redact = _redact_backticks if char == "`" else _redact_substitution
+                contents = redact(text[start:end], in_double, set_aside, depth)
                 set_aside.append(contents)
                 colon = _HAS_COLON if re.search(r":(?!//)", contents) else ""
                 parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}{colon}\ufdd1"))
                 copied = end
-            index = max(index, end)
+            index = max(index, after)
         index += 1
     parts.append(text[copied:])
     return "".join(parts)
@@ -382,11 +440,13 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
 def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
     """Redact inside a quoted word that contains quotes, and hide the word from later rules."""
     original = match.group()
+    if depth >= _MAX_DEPTH:
+        return original
     quote = "'"
     if match.group("double") is not None:
         opening = quote = '"'
-        escapes = {char: "\\" + name for name, char in _DOUBLE_ESCAPES.items()}
-        inner = _unescape(match.group("double"), _DOUBLE_ESCAPES)
+        escapes = None
+        inner = _unescape_double(match.group("double"), _ESCAPED_MARKS[depth], True)
     elif match.group("ansi") is not None:
         opening = "$'"
         escapes = {char: "\\" + name for name, char in _ANSI_ESCAPES.items()}
@@ -404,15 +464,19 @@ def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
         return original
     if not any(mark in inner for mark in (quote, "\\", "\n", "$(", "`")):
         return original
-    if depth >= _MAX_DEPTH or _ADJOINING.match(match.string, match.end() - 1):
+    if _ADJOINING.match(match.string, match.end() - 1):
         return original
     redacted = _redact(inner, True, set_aside, depth + 1)
     if redacted != inner:
-        original = opening + re.sub(
-            _KEPT_ESCAPE + r"\\|(?s:.)",
-            lambda match: "\\" if len(match[0]) == 2 else escapes.get(match[0], match[0]),
-            redacted,
-        ) + opening[-1]
+        if escapes is None:
+            encoded = _escape_double(redacted, _ESCAPED_MARKS[depth], True)
+        else:
+            encoded = re.sub(
+                _KEPT_ESCAPE + r"\\|(?s:.)",
+                lambda match: "\\" if len(match[0]) == 2 else escapes.get(match[0], match[0]),
+                redacted,
+            )
+        original = opening + encoded + opening[-1]
     elif _REDACTED not in original:
         return original
     size = len(opening) if original.startswith(opening) and original.endswith(opening[-1]) else 0

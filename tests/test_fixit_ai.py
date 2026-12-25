@@ -580,6 +580,23 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
 
+    def test_escaped_substitutions_are_redacted_at_their_own_quoting_level(self):
+        for raw, expected in (
+            (r'''x="`curl -u \"me:pa&LEAK\" h`"''', r'''x="`curl -u \"me:[REDACTED]\" h`"'''),
+            (r'''x="`curl -u \"$USER:pa&LEAK\" h`"''', r'''x="`curl -u \"$USER:[REDACTED]\" h`"'''),
+            (r'''x=`sh -c "curl -u \\"me:pa&LEAK\\" h"`''', r'''x=`sh -c "curl -u \\"me:[REDACTED]\\" h"`'''),
+            (r'''x="$(y=`curl -H "X-Api-Key: a\\"LEAK" h`; app --token "a\"b LEAK")"''',
+             r'''x="$(y=`curl -H "X-Api-Key: [REDACTED]" h`; app --token "[REDACTED]")"'''),
+            (r'''ssh h "echo $HOME \$X; x=\"\$(curl -d \"password=two LEAK\" h)\""''',
+             r'''ssh h "echo $HOME \$X; x=\"\$(curl -d \"password=[REDACTED]\" h)\""'''),
+            (r'''ssh h "x=\`app --token \"two LEAK\"\`"''', r'''ssh h "x=\`app --token \"[REDACTED]\"\`"'''),
+            (r'''x="$(curl -u \"me:pa&LEAK\" h)"''', r'''x="$(curl -u \"me:[REDACTED]\" h)"'''),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), expected)
+                self.assertEqual(fixit_ai.redact_secrets(expected), expected)
+                self.assertEqual(fixit_ai.redact_aliases(f"a='{raw}'"), f"a='{expected}'")
+
     def test_every_curl_login_is_redacted(self):
         for raw in (
             """curl -U p:"x" -u me:"LEAK" https://h""",
