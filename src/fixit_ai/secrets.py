@@ -84,13 +84,13 @@ _WORD_END = r'(?=(?:\[REDACTED\])*(?:[\s;&|)`]|$))'
 
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
-    r'curl\b(?:\\\n|[^\r\n;&|]){0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
+    r'curl\b(?:[^\r\n;&|]|\\\n){0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
     r'(?:(?=(?:"[^"\r\n:\ufdd3]*"|\'[^\'\r\n:\ufdd3]*\'|\\.|[^\s:"\'\\\ufdd3])*(?:"[^"\r\n:\ufdd3]*|\'[^\'\r\n:\ufdd3]*)?\ufdd3)|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
     r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\']' + _WORD_END + r')|'
     r'\\?:(?!//|["\']\[REDACTED\]["\']' + _WORD_END + r'|\[REDACTED\](?:["\'\s]|$))))|'
     r'sshpass(?:\s|\\\n)+(?:-v(?:\s|\\\n)+)?-p\s*|'
-    r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b(?:\\\n|[^\r\n;&|]){0,500}?\s(?-i:-p)(?=\S)'
+    r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b(?:[^\r\n;&|]|\\\n){0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
     r'(?:(?=(?-i:rint(?:0|f|x)?|rune|ath|erm|v)(?P<option>\'\\\'\'{0,2}|\\"|["\']?)(?:[\s;&|)`]|$)))?'
     r'))'
@@ -149,7 +149,7 @@ _JOINED_PIECE = re.compile(
     r'(?s)"(?P<double>(?:\\.|[^"\\])*)"|\$\'(?P<ansi>(?:\\.|[^\'\\])*)\'|\'(?P<single>[^\']*)\'|\\(?P<escaped>.)|'
     r'\$\([^()"\'\r\n]*\)|`[^`"\'\r\n]*`|\$\{[^{}"\'\s]*\}|[^\s;&|<>()"\'\\`]'
 )
-_ANY_REDACTED = re.compile(r"(?:[\"']*\[REDACTED\][\"']*)+")
+_ANY_REDACTED = re.compile(r"(?<![\"'])(?:[\"']*\[REDACTED\][\"']*)+")
 _ALIAS_START = (
     r"(?s)(?:alias (?:-- )?)?(?:'[^']*'|\\.|[^\s'\"\\=])+="
     r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.|\$(?!')|[^\s'\"\\$])"
@@ -214,10 +214,20 @@ def _closing_quote(text: str, start: int, quote: str) -> int:
     return text.find(quote, start) if quote == "'" else -1
 
 
-def _value_end(text: str, start: int, outer: str) -> int:
+def _in_backticks(text: str, start: int, enclosing: list) -> bool:
+    """Return whether a backtick is open at start, leaving out those in a single-quoted string that has ended."""
+    opened = False
+    for match in _BACKTICK.finditer(text, 0, start):
+        quote = enclosing[match.start()]
+        if match[1] and (quote < 0 or text[quote] == '"' or quote == enclosing[start]):
+            opened = not opened
+    return opened
+
+
+def _value_end(text: str, start: int, outer: str, enclosing: list, ends: dict) -> int:
     """Return the end of the shell word or quoted string that begins at start."""
     index = start
-    in_backticks = _BACKTICK.findall(text, 0, start).count("`") % 2 == 1
+    in_backticks = _in_backticks(text, start, enclosing)
     while index < len(text):
         char = text[index]
         if char.isspace() or char in ";&|" or char == "`" and in_backticks:
@@ -229,7 +239,7 @@ def _value_end(text: str, start: int, outer: str) -> int:
                 rest = _BACKTICKS.match(text, index)
                 closing = rest.end() - 1 if rest else -1
             else:
-                closing = _substitution_end(text, index + 2)
+                closing = _substitution_end(text, index + 2, ends)
             if closing >= 0 and not (outer and outer in text[index:closing]):
                 index = closing + 1
                 continue
@@ -312,6 +322,7 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
     if match is None:
         return text
     enclosing = _enclosing_quotes(text)
+    ends = {}
     parts = []
     copied = 0
     while match is not None:
@@ -326,7 +337,7 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
             continue
         adjoining = _ADJOINING.match(text, start) and text[start + 1] != parent
         if not outer or text[start:start + 1] != outer:
-            end = _value_end(text, start, outer)
+            end = _value_end(text, start, outer, enclosing, ends)
             if outer and (whole_argument or opened == match.start("name") - 1):
                 end = max(end, _closing_quote(text, start, outer))
             elif quoted and not outer and (whole_argument or (
@@ -334,23 +345,23 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
                 end = len(text)
             more = _COOKIE_MORE.match(text, end) if pattern is _COOKIE else None
             while more is not None:
-                end = _value_end(text, more.end(), outer)
+                end = _value_end(text, more.end(), outer, enclosing, ends)
                 more = _COOKIE_MORE.match(text, end)
         elif adjoining:
             certain = _opens_word(text, enclosing[start])
             if certain and not parent:
                 start += 1
-            end = _value_end(text, start, "")
+            end = _value_end(text, start, "", enclosing, ends)
             closing = _closing_quote(text, start, parent) if parent and certain else -1
             if 0 <= closing < end:
                 end = closing
                 if not _WORD_BOUNDARY.match(text, end + 1):
                     parts.extend((text[copied:start], _redacted_value(text[start:end]), parent))
                     start = copied = end + 1
-                    end = _value_end(text, start, "")
+                    end = _value_end(text, start, "", enclosing, ends)
         elif parent and text[start + 1:start + 2] == parent and not _WORD_BOUNDARY.match(text, start + 2):
             start += 2
-            end = _value_end(text, start, "")
+            end = _value_end(text, start, "", enclosing, ends)
         if end > start:
             parts.extend((text[copied:start], _redacted_value(text[start:end])))
             copied = end
@@ -360,7 +371,7 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
                 end += 1
                 while text.startswith("\\'", end):
                     end += 2
-                end = copied = _value_end(text, end, parent)
+                end = copied = _value_end(text, end, parent, enclosing, ends)
         match = pattern.search(text, max(end, match.start() + 1))
     parts.append(text[copied:])
     return "".join(parts)
@@ -433,36 +444,45 @@ def _redact_backticks(text: str, in_double: bool, set_aside: list, depth: int) -
     return _redact(text, False, set_aside, depth + 1) if unclear else text
 
 
-def _substitution_end(text: str, start: int) -> int:
-    """Return the index of the parenthesis that closes a $( whose contents begin at start, or -1."""
-    closers = [")"]
+def _substitution_end(text: str, start: int, ends: dict) -> int:
+    """Return the index of the parenthesis that closes a $( whose contents begin at start, or -1.
+
+    Record in ends the answer for every $( met on the way, so that none is scanned twice.
+    """
+    if start in ends:
+        return ends[start]
+    closers = [(")", start)]
     index = start
     while index < len(text):
         char = text[index]
+        closer = closers[-1][0]
         if char == "\\":
             index += 2
             continue
-        if char == closers[-1]:
-            closers.pop()
+        if char == closer:
+            opened = closers.pop()[1]
+            if opened >= 0:
+                ends[opened] = index
             if not closers:
                 return index
         elif char == '"':
-            closers.append('"')
+            closers.append(('"', -1))
         elif char == "`":
             rest = _BACKTICKS.match(text, index)
             index = rest.end() - 1 if rest else index
         elif text.startswith("$(", index):
-            closers.append(")")
+            closers.append((")", index + 2))
             index += 1
-        elif closers[-1] == ")":
+        elif closer == ")":
             if char == "(":
-                closers.append(")")
+                closers.append((")", -1))
             elif char == "'":
                 ansi = _ANSI_REST.match(text, index) if text[index - 1:index] == "$" else None
                 index = ansi.end() - 1 if ansi else text.find("'", index + 1)
                 if index < 0:
-                    return -1
+                    break
         index += 1
+    ends.update((opened, -1) for _, opened in closers)
     return -1
 
 
@@ -480,6 +500,7 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
         return text
     contractions = {match.start() for match in _CONTRACTION.finditer(text)}
     parts = []
+    ends = {}
     copied = index = 0
     in_double = False
     while index < len(text):
@@ -501,7 +522,7 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
                 while end > start and text[end - 1] in _ESCAPED_MARKS:
                     end -= 1
             else:
-                end = after = _substitution_end(text, start)
+                end = after = _substitution_end(text, start, ends)
             if end >= 0 and ("'" in text[start:end] or '"' in text[start:end]):
                 if char == "`":
                     contents = _redact_backticks(text[start:end], in_double, set_aside, depth)

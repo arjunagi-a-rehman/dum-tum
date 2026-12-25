@@ -730,6 +730,34 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
 
+    def test_login_at_the_start_of_a_continued_line_is_redacted(self):
+        for raw in ("mysql -u root \\\n-pLEAK -h $(ssh -p2222 h hostname) db",
+                    "echo $(mysql -u a \\\n-pLEAK db) $(mysql -u b -pX1 db)",
+                    "curl -s \\\n-u me:LEAK h/$(curl -u a:b h)"):
+            ansi = "a=$'" + raw.replace("\\", "\\\\").replace("\n", "\\n") + "'"
+            for text in ("alias a='" + raw + "'", ansi):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+
+    def test_literal_backtick_in_single_quotes_does_not_end_a_later_value(self):
+        for raw in ("echo '`'; mysql -p`whoami`LEAK db",
+                    "echo $'`'; mysql -pab`whoami`LEAK db",
+                    "git commit -m 'use ` here'; curl -u me:`whoami`LEAK h",
+                    "echo '`'; app --token `whoami`LEAK"):
+            for text in (raw, "alias a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertTrue(fixit_ai.has_secrets(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+        self.assertEqual(fixit_ai.redact_secrets("echo '`'; echo `mysql -pLEAK`; ls"),
+                         "echo '`'; echo `mysql -p[REDACTED]`; ls")
+
+    def test_unclosed_substitutions_do_not_slow_redaction_down(self):
+        for text in ("$(" * 20000, "`" + "$( " * 20000, '"' + '\\"' * 20000 + '"x'):
+            with self.subTest(text=text[:10]):
+                started = time.monotonic()
+                self.assertEqual(fixit_ai.redact_secrets(text), text)
+                self.assertLess(time.monotonic() - started, 5)
+
     def test_alias_that_was_cut_off_is_dropped(self):
         whole = "alias a='git status'\n"
         for cut in ("alias b='curl -u '\\''me:two LEAK", "b=$'cd x\\nLEAK", "alias b='cd x\nLEAK", 'b="LEAK'):
