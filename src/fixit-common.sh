@@ -10,6 +10,7 @@ else
   _FX_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 fi
 _FX_AI_PY="$_FX_DIR/fixit-ai.py"
+_FX_AI_APPROVED="$_FX_DIR/.ai-approved"
 _FX_AGY_SESSION_DIR="${_FX_AGY_SESSION_DIR:-${TMPDIR:-/tmp}/fixit-agy.$$}"
 
 # ---------- best-match: edit distance over candidates on stdin ----------
@@ -314,12 +315,34 @@ _fx_ai_user_payload() {
     python3 "$_FX_AI_PY" payload
 }
 
+_fx_ai_provider_approved() {
+  grep -qxF -- "$1" "$_FX_AI_APPROVED" 2>/dev/null
+}
+
+_fx_ai_approve_provider() {
+  ( umask 077; printf '%s\n' "$1" | tee -a "$_FX_AI_APPROVED" ) >/dev/null 2>&1
+  return 0
+}
+
 _fx_confirm_ai_send() {
   [[ -t 2 ]] || return 1
-  local key
-  key="$(printf 'AI request to %s:\n%s\n[y] send  [n] cancel ' \
-    "${FX_PROVIDER:-openrouter}" "$_FX_APPROVED_PAYLOAD" | python3 "$_FX_AI_PY" tty-choice)" || return 1
-  [[ "$key" == y || "$key" == Y ]]
+  local key note="" remember=0 provider="${FX_PROVIDER:-openrouter}"
+  if [[ "${FX_AI_CONFIRM:-once}" == once ]]; then
+    if ! _fx_ai_provider_approved "$provider"; then
+      remember=1
+      note="If you send this, later requests to $provider go without asking."$'\n'"To be asked every time, set FX_AI_CONFIRM=always."$'\n'
+    elif [[ "$_FX_APPROVED_PAYLOAD" == *'[REDACTED'* ]]; then
+      note='Asking again: something here looked like a password or key and was replaced.'$'\n'
+    elif [[ "$1" != *[[:space:]]* ]]; then
+      note='Asking again: a single word could be a password typed by mistake.'$'\n'
+    else
+      return 0
+    fi
+  fi
+  key="$(printf 'AI request to %s:\n%s\n%s[y] send  [n] cancel ' \
+    "$provider" "$_FX_APPROVED_PAYLOAD" "$note" | python3 "$_FX_AI_PY" tty-choice)" || return 1
+  [[ "$key" == y || "$key" == Y ]] || return 1
+  (( ! remember )) || _fx_ai_approve_provider "$provider"
 }
 
 _fx_shell_name() {
@@ -669,8 +692,8 @@ _fx_ai_resolve() {   # called with the full original line
   fi
   local _FX_APPROVED_PAYLOAD=""
   _FX_APPROVED_PAYLOAD="$(_fx_ai_user_payload "$@")" || return 1
-  _fx_confirm_ai_send || return 1
-  printf '\033[36m…resolving\033[0m\n' >&2
+  _fx_confirm_ai_send "$*" || return 1
+  printf '\033[36m…asking %s\033[0m\n' "${FX_PROVIDER:-openrouter}" >&2
   local sug output rc=0
   output="$(mktemp "${TMPDIR:-/tmp}/fixit-resolve.XXXXXX")" || return 1
   _fx_ai "$@" >"$output" || rc=$?

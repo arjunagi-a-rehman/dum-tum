@@ -13,9 +13,7 @@ $ sl
 # → runs ls
 
 $ list all files
-AI request preview
-[y] send  [n] cancel
-…resolving
+…asking openrouter
 → ls -la
 [Enter] run  ·  [e] edit  ·  [n] cancel
 ```
@@ -43,7 +41,7 @@ Every other terminal fixer makes you *ask* for help. That's the friction — you
 | Copilot CLI | `gh copilot suggest "..."` |
 | **dum-tum** | **you just type. Enter.** |
 
-dum-tum hooks `accept-line` — the moment you press Enter, before your shell rejects anything. Typos get fixed locally and instantly. Plain English that starts with an unknown command can be offered to AI. You review and approve the request before transmission. Everything else runs exactly as it always did.
+dum-tum hooks `accept-line` — the moment you press Enter, before your shell rejects anything. Typos get fixed locally and instantly. Plain English that starts with an unknown command can be offered to AI. The first time you use a provider, you see the exact request and approve it; later requests go straight to the answer. Everything else runs exactly as it always did.
 
 When an AI suggestion needs confirmation, Enter submits it through your shell's normal line editor, `e` leaves it in the buffer for editing, and `n` cancels it.
 
@@ -130,7 +128,8 @@ This tool runs things in your shell. That deserves a straight answer about what 
 
 - **Only read-only commands auto-run.** `ls`, `cat`, `pwd` and friends. Everything else asks.
 - **AI output never auto-runs.** Ever. It always waits for Enter.
-- **Failed-command AI is off by default.** Set `FX_AI_ON_FAIL=1` to offer AI help for eligible failures. Every shell AI request shows the provider and exact JSON payload and requires a fresh `y` before transmission. The suggested command then needs a separate fresh Enter to run.
+- **Failed-command AI is off by default.** Set `FX_AI_ON_FAIL=1` to offer AI help for eligible failures. The suggested command always needs a fresh Enter to run.
+- **You approve each AI provider once.** The first request to a provider shows its name and the exact JSON payload, and nothing is sent until you press `y`. After that, requests to that provider are sent without asking. This includes most lines of two or more words that do not start with a known command, so a sentence typed by mistake can be sent too. dum-tum still asks when something in the request looked like a password or key and was replaced, and when you typed a single unknown word, because that could be a password. Set `FX_AI_CONFIRM=always` to approve every request. Approvals are saved in `~/.local/share/fixit/.ai-approved`; delete that file to be asked again.
 - **Known secret shapes are blocked or redacted** before AI calls. This includes quoted, spaced, or partly quoted secret assignments; password, token, secret, and API-key flags and labels; authorization, API-key, and cookie headers; `curl -u`, `sshpass -p`, and `mysql -p` passwords; credentials embedded in URLs; and high-confidence provider-key formats such as `sk-…`, GitHub, AWS, Google, Slack, and GitLab tokens.
 - **Local mode is fully offline.** Nothing leaves your machine, period.
 - **Keys aren't passed as process arguments.** The installer accepts them through a hidden prompt or provider-specific environment variable, and HTTP credentials and request bodies reach `curl` through stdin rather than argv. As with any environment-based secret, another process with sufficient permission may still inspect the environment. Your rc file is `chmod 600` after install.
@@ -145,7 +144,7 @@ OpenAI requests always use `max_completion_tokens`, which OpenAI documents as th
 
 Antigravity readiness checks inspect CLI capabilities without sending a model prompt. Authentication and transport errors are reported by the actual AI request.
 
-What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project script or Make target names, bounded aliases, and the task or failed input. Context is encoded as JSON data, and the exact redacted payload is shown before you approve sending it. Existing commands such as `find`, `open`, and `type` are left to the shell. Failed commands matching a known secret pattern are not sent; matching values in other context are redacted. Detection is heuristic: novel, obfuscated, fragmented, or unlabeled secrets may not be recognized (for example `password is hunter2` or `password:hunter2` written without a space), and filenames, aliases, command arguments, and natural-language prompts can still be sensitive. Do not include secrets in data you allow AI mode to send.
+What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project script or Make target names, bounded aliases, and the task or failed input. Context is encoded as JSON data, and the exact redacted payload is shown whenever dum-tum asks for approval. Set `FX_AI_CONFIRM=always` to see it every time. Existing commands such as `find`, `open`, and `type` are left to the shell. Failed commands matching a known secret pattern are not sent; matching values in other context are redacted. Detection is heuristic: novel, obfuscated, fragmented, or unlabeled secrets may not be recognized (for example `password is hunter2` or `password:hunter2` written without a space), and filenames, aliases, command arguments, and natural-language prompts can still be sensitive. Do not include secrets in data you allow AI mode to send.
 
 ---
 
@@ -157,7 +156,8 @@ What AI mode sends: OS and shell, cwd, up to 20 directory names, bounded project
 | `FX_MODEL` | unset (provider default) | model id; the installer writes it only when you choose a model |
 | `FX_VARIANT` | model default | reasoning effort (`low`/`medium`/`high`) |
 | `FX_AI_TIMEOUT` | `90` | seconds before a CLI backend call and its descendants are killed |
-| `FX_AI_ON_FAIL` | `0` | offer AI help for eligible failures; requires request approval |
+| `FX_AI_ON_FAIL` | `0` | offer AI help for eligible failures |
+| `FX_AI_CONFIRM` | `once` | `once` asks before the first request to each provider; `always` asks before every request |
 | `OPENROUTER_API_KEY` | — | required only for `openrouter` |
 | `OPENAI_API_KEY` | — | required only for `openai` |
 | `ANTHROPIC_API_KEY` | — | required only for `anthropic` |
@@ -190,7 +190,7 @@ Providers retire models over time. When the model in `FX_MODEL` no longer exists
 ```
 Enter pressed
     │
-    ├─ Unknown-command sentence?   → approve request → AI → confirm
+    ├─ Unknown-command sentence?   → AI → confirm
     │
     ├─ Unknown command?
     │     multi-word English       → AI → confirm
@@ -200,8 +200,10 @@ Enter pressed
     │
     └─ Known command failed?
           typo'd file arg (safe)   → fix path + re-run
-          multi-tool usage error   → ask → AI → confirm
+          multi-tool usage error   → AI → confirm (only with FX_AI_ON_FAIL=1)
 ```
+
+The first request to each provider also asks before sending.
 
 ---
 
@@ -211,7 +213,7 @@ Enter pressed
 | --- | --- |
 | Nothing happens in bash | bash 3.2 is too old — `brew install bash`, or use zsh |
 | `where is …` runs builtin `where` | update to latest — needs the accept-line hook |
-| `…resolving` then timeout | check network/VPN and provider auth; try another `FX_MODEL` |
+| `…asking <provider>` then timeout | check network/VPN and provider auth; try another `FX_MODEL` |
 | `the model used its whole token limit` | hidden reasoning counts toward the limit — choose a model that reasons less |
 | Old behavior after update | restart the loaded shell with `exec zsh` or `exec bash` |
 | Suggestion appears but Enter does not run it | update with `npx dum-tum@latest`, then run `exec zsh` or `exec bash` |

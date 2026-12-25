@@ -1087,6 +1087,17 @@ grep -q 'unexpected entries' "$exclusive_root/uninstall-output"
 grep -qxF 'must survive' "$exclusive_target/user-data"
 cmp "$exclusive_root/bashrc-before" "$exclusive_home/.bashrc"
 
+rm "$exclusive_target/user-data"
+( umask 077; printf 'antigravity\n' > "$exclusive_target/.ai-approved" )
+env HOME="$exclusive_home" FIXIT_HOME="$exclusive_target" PATH="$provider_fixture_path" SHELL=/bin/bash \
+  "$ROOT/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash \
+    > "$exclusive_root/approved-update-output" 2>&1
+grep -qxF antigravity "$exclusive_target/.ai-approved"
+[[ "$(file_mode "$exclusive_target/.ai-approved")" == 600 ]] || fail
+env HOME="$exclusive_home" FIXIT_HOME="$exclusive_target" PATH="$provider_fixture_path" SHELL=/bin/bash \
+  "$ROOT/install.sh" --uninstall > "$exclusive_root/approved-uninstall-output" 2>&1
+[[ ! -e "$exclusive_target" ]] || fail
+
 smoke_root="$TMPD/smoke-status"
 smoke_home="$smoke_root/home"
 smoke_bin="$smoke_root/bin"
