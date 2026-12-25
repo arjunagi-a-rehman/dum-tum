@@ -22,7 +22,7 @@ class BashSecurityTest(unittest.TestCase):
             shell = ShellSession([BASH, "--noprofile", "--norc", "-i"], tmp)
             try:
                 shell.command(f"source {shlex.quote(str(ROOT / 'src/fixit.bash'))}")
-                shell.command(f"_FX_AI_APPROVED={shlex.quote(tmp + '/approved')}; FX_PROVIDER=openai; _fx_ai_ready() {{ return 0; }}; _fx_ai() {{ sleep 1; printf 'touch %s\\n' {shlex.quote(str(marker))}; }}")
+                shell.command(f"FX_AI_CONFIRM=always; FX_PROVIDER=openai; _fx_ai_ready() {{ return 0; }}; _fx_ai() {{ sleep 1; printf 'touch %s\\n' {shlex.quote(str(marker))}; }}")
                 shell.send("list all files\r")
                 shell.read_until("[y] send  [n] cancel")
                 shell.send("y")
@@ -42,7 +42,7 @@ class BashSecurityTest(unittest.TestCase):
             shell = ShellSession([BASH, "--noprofile", "--norc", "-i"], tmp)
             try:
                 shell.command(f"source {shlex.quote(str(ROOT / 'src/fixit.bash'))}")
-                shell.command(f"_FX_AI_APPROVED={shlex.quote(tmp + '/approved')}")
+                shell.command("FX_AI_CONFIRM=always")
                 shell.command("FX_PROVIDER=openai; _fx_ai_ready() { return 0; }; _fx_ai() { printf 'echo SHOULD_NOT_RUN; !!\\n'; }")
                 shell.send("list all files\r")
                 shell.read_until("[y] send  [n] cancel")

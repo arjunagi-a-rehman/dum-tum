@@ -23,8 +23,8 @@ License: MIT
 - Plain-English requests can be turned into shell commands with an optional AI provider. AI suggestions always require confirmation before running; the user can run, edit, or cancel.
 - Local-only mode handles typos without AI or network requests.
 - The `fix` command asks AI to suggest a fix for the last failed command.
-- Failed-command AI help is off by default. Set `FX_AI_ON_FAIL=1` to offer it for eligible failures; the same approval rules apply.
-- The first request to each AI provider shows the provider and payload and requires approval. Later requests are sent without asking, unless something looked like a password or key or the input is a single word. Set `FX_AI_CONFIRM=always` to approve every request.
+- Failed-command AI help is off by default. Set `FX_AI_ON_FAIL=1` to offer it for eligible failures.
+- AI requests are sent to the chosen provider without asking. Set `FX_AI_CONFIRM=always` to approve every request first.
 
 ## Requirements
 

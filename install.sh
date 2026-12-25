@@ -980,6 +980,9 @@ stage_runtime() {
       rm -f "$TX_STAGE/$f" || return 1
     done
     rm -rf "${TX_STAGE:?}/$RUNTIME_PACKAGE" || return 1
+    if [[ -f "$TX_STAGE/$AI_APPROVALS" ]]; then
+      rm -f "$TX_STAGE/$AI_APPROVALS" || return 1
+    fi
   fi
   if [[ -n "$SELF_DIR" ]]; then
     use_local=1
