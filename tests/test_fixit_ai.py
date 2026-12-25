@@ -537,6 +537,53 @@ class TestSecretRedaction(unittest.TestCase):
                     self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
                     self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
 
+    def test_command_substitution_is_redacted_as_its_own_command(self):
+        for raw in (
+            """x="$(gpg --passphrase 'a"b LEAK' -d f)\"""",
+            """x="$(curl -u 'me:a"b LEAK' https://h)\"""",
+            """x="$(curl -H 'Cookie: a=b' -d "API_KEY=two LEAK" https://h)\"""",
+            """x="`mysql -p'a"b LEAK' db`\"""",
+            """x="$(ssh h "$(cat "f") --token 'two LEAK'")\"""",
+            """sig="$(curl -H 'Authorization: Signature keyId="k",signature="LEAK"' https://h)\"""",
+            """x="$(curl -H 'Cookie: prefs="a b"; sid=LEAK' https://h)\"""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    redacted = fixit_ai.redact_aliases(text)
+                    self.assertNotIn("LEAK", redacted)
+                    self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+        self.assertEqual(
+            fixit_ai.redact_secrets("""x="$(app --token 'a"b c' go)"; echo "$(date "+%s")\""""),
+            """x="$(app --token '[REDACTED]' go)"; echo "$(date "+%s")\"""",
+        )
+        self.assertEqual(
+            fixit_ai.redact_secrets("""curl -u "$(echo "me"):x y" https://h"""),
+            """curl -u "$(echo "me"):[REDACTED]" https://h""",
+        )
+        for raw in ("""echo "$(git log --format='%h' | awk '{print $1}')\"""",
+                    """echo "$(basename "$(pwd)")" `date '+%F'` $((1 + 2)) "$(unclosed 'x'"""):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_every_curl_login_is_redacted(self):
+        for raw in (
+            """curl -U p:"x" -u me:"LEAK" https://h""",
+            """curl --proxy-user 'p:x' -u me:'LEAK' https://h""",
+            """curl -u "me:[REDACTED] LEAK" https://h""",
+            """curl -u me:"[REDACTED] 'LEAK'" https://h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    redacted = fixit_ai.redact_aliases(text)
+                    self.assertNotIn("LEAK", redacted)
+                    self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+    def test_find_print_option_in_an_alias_is_not_a_password(self):
+        for raw in ("sh -c 'find /etc/mysql -print0'", "find /etc/mysql -print0"):
+            text = "a='" + raw.replace("'", "'\\''") + "'"
+            with self.subTest(text=text):
+                self.assertEqual(fixit_ai.redact_aliases(text), text)
+
     def test_alias_that_was_cut_off_is_dropped(self):
         whole = "alias a='git status'\n"
         for cut in ("alias b='curl -u '\\''me:two LEAK", "b=$'cd x\\nLEAK", "alias b='cd x\nLEAK", 'b="LEAK'):
@@ -619,6 +666,9 @@ class TestSecretRedaction(unittest.TestCase):
             fixit_ai.redact_secrets(chunk * (8000 // len(chunk)))
         for chunk in ("$''", "'a'", '"a"', "\\\\", "$'\\'", "$a"):
             fixit_ai.redact_secrets("a=" + chunk * (8000 // len(chunk)) + '"')
+        for opening, closing in (('"$(', ')"'), ("$('", "')"), ("`'", "'`")):
+            nested = opening * 1000 + "--token x" + closing * 1000
+            self.assertNotIn("--token x", fixit_ai.redact_secrets(nested))
         self.assertLess(time.monotonic() - started, 10)
 
     def test_multiple_values_are_fully_redacted(self):

@@ -84,11 +84,13 @@ _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
     r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*["\']?\ufdd0)|'
-    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?\\?:(?!//|\[REDACTED\](?:["\'\s]|$)))|'
+    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
+    r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\'])|'
+    r'\\?:(?!//|["\']\[REDACTED\]["\']|\[REDACTED\](?:["\'\s]|$))))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
-    r'(?:(?=(?-i:rint(?:0|f|x)?|rune|ath|erm|v)(?P<option>\'\\\'\'?|\\"|["\']?)(?:[\s;&|)`]|$)))?'
+    r'(?:(?=(?-i:rint(?:0|f|x)?|rune|ath|erm|v)(?P<option>\'\\\'\'{0,2}|\\"|["\']?)(?:[\s;&|)`]|$)))?'
     r'))'
 )
 
@@ -141,6 +143,9 @@ _ALIAS = re.compile(_ALIAS_START + r"+(?<!=)(?:\n|\Z)")
 _CUT_ALIAS = re.compile(_ALIAS_START + r"*(?:\$'(?:\\.|[^'\\])*|'[^']*|\"(?:\\.|[^\"\\])*)\Z")
 _KEPT_ESCAPE = "\ufdd2"
 _SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd1")
+_ANSI_REST = re.compile(r"(?s)'(?:\\.|[^'\\])*'")
+_BACKTICK_REST = re.compile(r"(?s)(?:\\.|[^`\\])*`")
+_MAX_DEPTH = 20
 _RESERVED = re.compile("[\ufdd0-\ufdd2]")
 _ADJOINING = re.compile(r"""["'][^\s;&|<>(),}\]:\\]""")
 _DOUBLE_ESCAPES = {'"': '"', "\\": "\\"}
@@ -306,7 +311,73 @@ def _unescape(text: str, escapes: dict) -> str:
     return re.sub(r"(?s)\\(.)", decode, text)
 
 
-def _redact_nested_quotes(match, set_aside: list) -> str:
+def _substitution_end(text: str, start: int) -> int:
+    """Return the index of the parenthesis that closes a $( whose contents begin at start, or -1."""
+    closers = [")"]
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == closers[-1]:
+            closers.pop()
+            if not closers:
+                return index
+        elif char == '"':
+            closers.append('"')
+        elif text.startswith("$(", index):
+            closers.append(")")
+            index += 1
+        elif closers[-1] == ")":
+            if char == "(":
+                closers.append(")")
+            elif char == "'":
+                index = text.find("'", index + 1)
+                if index < 0:
+                    return -1
+        index += 1
+    return -1
+
+
+def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
+    """Redact each $(...) or `...` that contains quotes as its own command, and set it aside."""
+    if depth >= _MAX_DEPTH or not ("$(" in text or "`" in text):
+        return text
+    contractions = {match.start() for match in _CONTRACTION.finditer(text)}
+    parts = []
+    copied = index = 0
+    in_double = False
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == '"':
+            in_double = not in_double
+        elif char == "'" and not in_double and index not in contractions:
+            ansi = _ANSI_REST.match(text, index) if text[index - 1:index] == "$" else None
+            closing = ansi.end() - 1 if ansi else text.find("'", index + 1)
+            index = max(index, closing)
+        elif char == "`" or text.startswith("$(", index):
+            start = index + (1 if char == "`" else 2)
+            if char == "`":
+                rest = _BACKTICK_REST.match(text, start)
+                end = rest.end() - 1 if rest else -1
+            else:
+                end = _substitution_end(text, start)
+            if end >= 0 and ("'" in text[start:end] or '"' in text[start:end]):
+                contents = _redact(text[start:end], False, set_aside, depth + 1)
+                set_aside.append(contents)
+                parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}\ufdd1"))
+                copied = end
+            index = max(index, end)
+        index += 1
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
     """Redact inside a quoted word that contains quotes, and hide the word from later rules."""
     original = match.group()
     quote = "'"
@@ -329,11 +400,11 @@ def _redact_nested_quotes(match, set_aside: list) -> str:
             inner = "'".join(piece.strip("'") for piece in pieces)
     else:
         return original
-    if not any(mark in inner for mark in (quote, "\\", "\n")):
+    if not any(mark in inner for mark in (quote, "\\", "\n", "$(", "`")):
         return original
-    if _ADJOINING.match(match.string, match.end() - 1):
+    if depth >= _MAX_DEPTH or _ADJOINING.match(match.string, match.end() - 1):
         return original
-    redacted = _redact(inner, True)
+    redacted = _redact(inner, True, set_aside, depth + 1)
     if redacted != inner:
         original = opening + re.sub(
             _KEPT_ESCAPE + r"\\|(?s:.)",
@@ -348,9 +419,10 @@ def _redact_nested_quotes(match, set_aside: list) -> str:
     return f"{original[:size]}\ufdd0{len(set_aside) - 1}\ufdd1{original[end:]}"
 
 
-def _redact(text: str, quoted: bool) -> str:
-    set_aside = []
-    text = _QUOTED_WORD.sub(lambda match: _redact_nested_quotes(match, set_aside), text)
+def _redact(text: str, quoted: bool, set_aside: list, depth: int) -> str:
+    first = len(set_aside)
+    text = _redact_substitutions(text, set_aside, depth)
+    text = _QUOTED_WORD.sub(lambda match: _redact_nested_quotes(match, set_aside, depth), text)
     text = re.sub(
         r'(?i)(["\'])(\b(?:proxy-)?authorization\s*:\s*)(?:AWS4-HMAC-SHA256|Digest)\s+(?:\\.|(?!\1)[^\\\r\n])*\1',
         r'\1\2[REDACTED]\1', text,
@@ -371,11 +443,16 @@ def _redact(text: str, quoted: bool) -> str:
                 break
     text = _TOKEN_URL.sub(r'\g<prefix>[REDACTED]', text)
     text = _HIGH_CONFIDENCE_KEYS.sub("[REDACTED-KEY]", text)
-    return _SET_ASIDE.sub(lambda match: set_aside[int(match[1])], text)
+    restored = None
+    while restored != text:
+        restored = text
+        text = _SET_ASIDE.sub(
+            lambda match: set_aside[int(match[1])] if int(match[1]) >= first else match[0], text)
+    return text
 
 
 def redact_secrets(text: str) -> str:
-    return _RESERVED.sub("", _redact(_RESERVED.sub("", text), False))
+    return _RESERVED.sub("", _redact(_RESERVED.sub("", text), False, [], 0))
 
 
 def redact_aliases(text: str) -> str:
