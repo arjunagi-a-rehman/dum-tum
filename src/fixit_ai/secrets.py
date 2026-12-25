@@ -82,11 +82,12 @@ _LABEL = re.compile(
 
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
-    r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user|--proxy-user)(?:\s*=\s*|\s*)'
+    r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?:(?!//)|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
+    r'(?!(?-i:rint(?:0|f|x)?|rune|ath|erm|v)(?:\\?["\'])*(?:[\s;&|)`]|$))'
     r'))'
 )
 
@@ -104,7 +105,8 @@ _URL_USER = r'(?i)(?P<prefix>\b[a-z][a-z0-9+.-]{0,30}://[^/@\s:"\']*:)'
 _CREDENTIAL_URL = re.compile(_URL_USER + r'[^/\s"\']+(?=@)')
 
 _SLASHED_CREDENTIAL_URL = re.compile(
-    _URL_USER + r'(?!\d{1,5}[/?#]|\$\{?\w+(?::-\d+)?\}?/@)[^@\s"\']+(?=@)'
+    _URL_USER + r'(?!\d{1,5}[/?#]|\$\{?\w+(?::-\d+)?\}?/@|'
+    r'\$(?:(?:\w*_)?PORT|\{(?:(?:\w*_)?PORT(?::?-\d*)?|\w+:?-\d{1,5})\})[/?#])[^@\s"\']+(?=@)'
 )
 
 _TOKEN_URL = re.compile(r'(?i)(?P<prefix>\bhttps?://)[A-Z0-9_-]{20,}(?=@)')
@@ -122,8 +124,14 @@ _HIGH_CONFIDENCE_KEYS = re.compile(
     r')(?![A-Za-z0-9_-])'
 )
 
-_CONTRACTION = re.compile(r"(?i)(?<=[a-z])'(?=(?:t|s|re|ve|ll|d|m)\b)")
+_CONTRACTION = re.compile(r"(?i:(?<=[a-z])'(?=(?:t|s|re|ve|ll|d|m)\b))")
+_QUOTED_WORD = re.compile(
+    r'(?s)"(?P<double>(?:\\.|[^"\\\r\n])*)"|' + _CONTRACTION.pattern +
+    r"|\$'(?P<ansi>(?:\\.|[^'\\])*)'?|(?P<word>(?:'[^']*'|\\')+(?:'[^']*\Z)?)|\\."
+)
 _ADJOINING = re.compile(r"""["'][^\s;&|<>(),}\]:\\]""")
+_DOUBLE_ESCAPES = {'"': '"', "\\": "\\"}
+_ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
 _REDACTED = "[REDACTED]"
 
 
@@ -136,7 +144,8 @@ def _enclosing_quotes(text: str) -> list:
     while index < len(text):
         char = text[index]
         enclosing.append(opened)
-        if char == "\\" and (opened < 0 or text[opened] == '"') and index + 1 < len(text):
+        if (char == "\\" and index + 1 < len(text)
+                and (opened < 0 or text[opened] == '"' or text[opened - 1:opened] == "$")):
             enclosing.append(opened)
             index += 2
             continue
@@ -223,7 +232,7 @@ def _redacted_value(value: str) -> str:
     return _REDACTED
 
 
-def _redact_values(text: str, pattern, whole_argument: bool) -> str:
+def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> str:
     match = pattern.search(text)
     if match is None:
         return text
@@ -238,6 +247,8 @@ def _redact_values(text: str, pattern, whole_argument: bool) -> str:
             end = _value_end(text, start, outer)
             if outer and (whole_argument or opened == match.start("name") - 1):
                 end = max(end, _closing_quote(text, start, outer))
+            elif quoted and not outer and (whole_argument or match.start("name") == 0):
+                end = len(text)
             more = _COOKIE_MORE.match(text, end) if pattern is _COOKIE else None
             while more is not None:
                 end = _value_end(text, more.end(), outer)
@@ -256,7 +267,46 @@ def _redact_values(text: str, pattern, whole_argument: bool) -> str:
     return "".join(parts)
 
 
-def redact_secrets(text: str) -> str:
+def _unescape(text: str, escapes: dict) -> str:
+    return re.sub(r"(?s)\\(.)", lambda escape: escapes.get(escape[1], escape[0]), text)
+
+
+def _redact_nested_quotes(match) -> str:
+    """Redact inside a quoted shell word that itself contains the same kind of quote."""
+    original = match.group()
+    quote = "'"
+    if match.group("double") is not None:
+        opening = quote = '"'
+        escapes = {char: "\\" + name for name, char in _DOUBLE_ESCAPES.items()}
+        inner = _unescape(match.group("double"), _DOUBLE_ESCAPES)
+    elif match.group("ansi") is not None:
+        opening = "$'"
+        escapes = {char: "\\" + name for name, char in _ANSI_ESCAPES.items()}
+        inner = _unescape(match.group("ansi"), _ANSI_ESCAPES)
+    elif match.group("word") is not None:
+        opening = "'"
+        pieces = re.findall(r"\\'|'[^']*'?", original)
+        if "\\'" in pieces:
+            escapes = {"'": "'\\''"}
+            inner = "".join("'" if piece == "\\'" else piece.strip("'") for piece in pieces)
+        else:
+            escapes = {"'": "''"}
+            inner = "'".join(piece.strip("'") for piece in pieces)
+    else:
+        return original
+    if not any(mark in inner for mark in (quote, "\\", "\n")):
+        return original
+    if _ADJOINING.match(match.string, match.end() - 1):
+        return original
+    redacted = _redact(inner, True)
+    if redacted == inner:
+        return original
+    redacted = redacted.replace(f"{quote}{_REDACTED}{quote}", _REDACTED)
+    return opening + "".join(escapes.get(char, char) for char in redacted) + opening[-1]
+
+
+def _redact(text: str, quoted: bool) -> str:
+    text = _QUOTED_WORD.sub(_redact_nested_quotes, text)
     text = re.sub(
         r'(?i)(["\'])(\b(?:proxy-)?authorization\s*:\s*)(?:AWS4-HMAC-SHA256|Digest)\s+(?:\\.|(?!\1)[^\\\r\n])*\1',
         r'\1\2[REDACTED]\1', text,
@@ -270,9 +320,13 @@ def redact_secrets(text: str) -> str:
         text = pattern.sub(_redact_baseline, text)
     text = _SLASHED_CREDENTIAL_URL.sub(r'\g<prefix>[REDACTED]', text)
     for pattern, whole_argument in _VALUE_PATTERNS:
-        text = _redact_values(text, pattern, whole_argument)
+        text = _redact_values(text, pattern, whole_argument, quoted)
     text = _TOKEN_URL.sub(r'\g<prefix>[REDACTED]', text)
     return _HIGH_CONFIDENCE_KEYS.sub("[REDACTED-KEY]", text)
+
+
+def redact_secrets(text: str) -> str:
+    return _redact(text, False)
 
 
 def has_secrets(text: str) -> bool:

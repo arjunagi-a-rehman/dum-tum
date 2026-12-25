@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -349,6 +350,18 @@ class TestSecretRedaction(unittest.TestCase):
             "tool --ask-pass --token LEAK",
             "PGPASSWORD=\npassword: LEAK",
             '"token=x"password: "LEAK"',
+            "curl -H 'Cookie: a=b c=LEAK; it'\\''s=1' https://example.com",
+            "'password: one ''LEAK'",
+            'a="app --token it\\\\\'sLEAK go"',
+            'sh -c "app --password \\"two LEAK\\" go"',
+            "a='sh -c \"app --password \\\"two LEAK\\\" go\"'",
+            "a=$'echo x\\napp --token it\\\\\\'sLEAK'",
+            "find /etc/mysql -print -exec mysql -pLEAK ;",
+            "mysql -printLEAK db",
+            "mysql -path'LEAK' db",
+            "curl --user-agent=a:b --user me:LEAK https://example.com",
+            "postgres://u:$PASS/LEAK@host/db",
+            "postgres://u:$passport/LEAK@host/db",
         )
         for raw in cases:
             with self.subTest(raw=raw):
@@ -397,6 +410,65 @@ class TestSecretRedaction(unittest.TestCase):
                             self.assertEqual(redacted.count("\n"), text.count("\n"))
                             self.assertIn("git status", redacted)
 
+    def test_single_quoted_secrets_inside_single_quoted_aliases_are_redacted(self):
+        def posix(body):
+            return "'" + body.replace("'", "'\\''") + "'"
+
+        def zsh(body):
+            return "".join("\\'" if part == "'" else f"'{part}'"
+                           for part in re.split("(')", body) if part)
+
+        def rc_quotes(body):
+            return "'" + body.replace("'", "''") + "'"
+
+        def ansi(body):
+            return "$'" + f"cd x\n{body}".replace("'", "\\'").replace("\n", "\\n") + "'"
+
+        def nested(body):
+            return posix("sh -c " + posix(body))
+
+        commands = (
+            "mysql -p{} db",
+            "mysql -u root -p{} db",
+            "sshpass -p {} ssh host",
+            "sshpass -p{} ssh host",
+            "curl -u me:{} https://x",
+            "export DB_PASS={}; run",
+            "app --password {} go",
+            "app --password={} go",
+            "PGPASSWORD={} psql",
+            "psql && PGPASSWORD={}",
+        )
+        for command in commands:
+            for secret in ("'LEAK'", "'two LEAK'"):
+                for quote in (posix, zsh, rc_quotes, ansi, nested):
+                    alias = "a=" + quote(command.format(secret))
+                    other = quote("git log --format='%h'")
+                    for text in (alias, f"b={other}\n{alias}\nc='git status'"):
+                        with self.subTest(text=text):
+                            redacted = fixit_ai.redact_secrets(text)
+                            self.assertNotIn("LEAK", redacted)
+                            self.assertEqual(redacted.count("\n"), text.count("\n"))
+                            self.assertEqual("git status" in redacted, "git status" in text)
+                            self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+        self.assertEqual(
+            fixit_ai.redact_secrets("a='app --password '\\''two words'\\'' go'"),
+            "a='app --password [REDACTED] go'",
+        )
+        self.assertNotIn("LEAK", fixit_ai.redact_secrets("a='sshpass -p '\\''cut off LEAK"))
+
+    def test_nested_quotes_without_secrets_are_unchanged(self):
+        for raw in (
+            "a='don'\\''t '\\'\\'' x'",
+            "a=\\''x y'\\'' z'",
+            "a=$'one\\ntwo \\'x\\' \\e[0m'",
+            "a='find /etc/mysql -name '\\''*.cnf'\\'' -print'",
+            "a='sh -c '\\''find /etc/mysql -print'\\'",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
     def test_ordinary_commands_are_not_mistaken_for_credentials(self):
         for raw in (
             "docker run -u 1000:1000 image",
@@ -424,6 +496,18 @@ class TestSecretRedaction(unittest.TestCase):
             "https://example.com:443?next=/@scope/pkg",
             "http://localhost:$PORT/@scope/pkg",
             "tool --private-key keys/id.pem",
+            "find /etc/mysql -print",
+            "find /etc/mysql -print0|xargs -0 ls",
+            "find . -path ./mysql -prune -o -print",
+            "find /var/lib/mysql -perm 644",
+            'echo "$(find /etc/mysql -print)"',
+            "mkdir /srv/mysql -pv",
+            'curl --user-agent="Mozilla/5.0 (X11; rv:10)" https://example.com',
+            "curl --user-agent=foo:bar https://example.com",
+            "http://localhost:$PORT/users/@me",
+            "http://localhost:${PORT}/users/@me",
+            "http://localhost:${API_PORT:-3000}/users/@me",
+            "http://localhost:${P:-3000}/users/@me",
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
