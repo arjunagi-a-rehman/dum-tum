@@ -1,4 +1,5 @@
 import shlex
+import subprocess
 import tempfile
 import time
 import unittest
@@ -55,17 +56,51 @@ class ConfirmKeyTest(unittest.TestCase):
                     self.assertFalse(self.marker.exists())
             self.assertIn("STILL_WORKS", session.command("printf STILL_WORKS"))
 
-    def test_other_keys_do_nothing(self):
+    def test_other_keys_and_pasted_text_do_nothing(self):
+        for name, session, ask in self.prompts():
+            for text in (" ", "q", "\t", "\x1a", "\x1b[A", "\x1bOB", "\x1b[1;5C", "y\r", "yes please\r",
+                         "say yes\r", "\x1b[200~y\r\x1b[201~"):
+                with self.subTest(shell=name, text=text):
+                    ask()
+                    session.send(text)
+                    time.sleep(0.8)
+                    self.assertFalse(self.marker.exists())
+                    session.send("y")
+                    output = session.read_until_idle("FOLDER_LIST\r\n")
+                    self.assertNotIn("cancelled", output)
+                    self.assertTrue(self.marker.exists(), output)
+
+    def test_typing_a_command_at_the_prompt_does_not_answer_it(self):
         for name, session, ask in self.prompts():
             with self.subTest(shell=name):
                 ask()
-                session.send(" q7\t\x1b[A\x1bOB\x1b[1;5C\x1a")
-                time.sleep(0.5)
+                for key in "say yes\r":
+                    session.send(key)
+                    time.sleep(0.12)
+                time.sleep(0.6)
                 self.assertFalse(self.marker.exists())
-                session.send("y")
-                output = session.read_until_idle("FOLDER_LIST\r\n")
-                self.assertNotIn("cancelled", output)
-                self.assertTrue(self.marker.exists(), output)
+                session.send("\x03")
+                session.read_until("cancelled\r\n")
+
+    def test_shell_loaded_before_an_update_still_has_to_confirm(self):
+        helper = shlex.quote(str(ROOT / "src" / "fixit-ai.py"))
+        for name, session, ask in self.prompts():
+            session.command(f"old() {{ key=\"$(printf 'OLD PROMPT ' | python3 {helper} tty-choice)\"; "
+                            "printf 'RC=%s KEY=[%s]\\n' \"$?\" \"$key\"; }")
+            for key, result in (("n", "RC=1 KEY=[]"), ("\x03", "RC=1 KEY=[]"),
+                                ("y", "RC=0 KEY=[y]"), ("\r", "RC=0 KEY=[]")):
+                with self.subTest(shell=name, key=key):
+                    session.send("old\r")
+                    session.read_until("OLD PROMPT ")
+                    time.sleep(0.1)
+                    session.send(key)
+                    self.assertIn(result, session.read_until("]\r\n"))
+                    session.read_until_idle(PROMPT, idle=0.15)
+
+    def test_unknown_helper_mode_fails(self):
+        result = subprocess.run(["python3", str(ROOT / "src" / "fixit-ai.py"), "not-a-mode"],
+                                input="→ rm -rf build\n", capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
 
     def test_unknown_command_prompt_uses_the_same_keys(self):
         for name, session, ask in self.prompts("zzqqfolders --all"):

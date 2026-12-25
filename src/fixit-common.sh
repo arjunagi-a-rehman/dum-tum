@@ -147,9 +147,8 @@ _fx_confirm() {
   local prompt='[Enter] run  [e] edit  [n] cancel' keys=$'\nye'
   [[ "$mode" == edit ]] && prompt='[e] edit  [n] cancel' keys=e
   key="$(printf '→ %s\n%s ' "$cmd" "$prompt" | python3 "$_FX_AI_PY" tty-choice "$keys")" || return 1
-  [[ -z "$key" ]] && key=$'\n'
   case "$key" in
-    $'\n'|y)
+    enter|y)
       [[ "$mode" == edit ]] && return 1
       if [[ "${_FX_ZLE_CONFIRM:-0}" -eq 1 ]]; then
         _FX_ZLE_CMD="$cmd"
@@ -317,8 +316,10 @@ _fx_ai_user_payload() {
 _fx_confirm_ai_send() {
   [[ -t 2 ]] || return 1
   [[ "${FX_AI_CONFIRM:-never}" != never ]] || return 0
-  printf 'AI request to %s:\n%s\n[y] send  [n] cancel ' \
-    "${FX_PROVIDER:-openrouter}" "$_FX_APPROVED_PAYLOAD" | python3 "$_FX_AI_PY" tty-choice y >/dev/null
+  local key
+  key="$(printf 'AI request to %s:\n%s\n[y] send  [n] cancel ' \
+    "${FX_PROVIDER:-openrouter}" "$_FX_APPROVED_PAYLOAD" | python3 "$_FX_AI_PY" tty-choice y)" || return 1
+  [[ "$key" == y ]]
 }
 
 _fx_shell_name() {

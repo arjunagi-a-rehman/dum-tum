@@ -5,27 +5,38 @@ import termios
 
 from .text import safe_terminal_text
 
-CANCEL_KEYS = (b"n", b"\x03", b"\x04", b"\x1b")
+CANCEL_KEYS = (b"n", b"\x03", b"\x04")
+BURST_GAP = 0.05
+QUIET_GAP = 0.5
 
 
-def _pending(fd: int) -> bool:
-    return bool(select.select([fd], [], [], 0.05)[0])
+def _read_burst(fd: int, gap: float) -> bytes:
+    data = b""
+    while select.select([fd], [], [], gap)[0]:
+        chunk = os.read(fd, 64)
+        data += chunk
+        if not chunk or b"\x03" in chunk:
+            break
+    return data
 
 
-def _read_key(fd: int) -> bytes:
-    key = os.read(fd, 1)
-    if key != b"\x1b" or not _pending(fd):
-        return key
-    if os.read(fd, 1) in (b"[", b"O"):
-        while _pending(fd):
-            if b"@" <= os.read(fd, 1) <= b"~":
-                break
-    return b"ignored"
+def _read_choice(fd: int, accepted: set) -> bytes:
+    while True:
+        first = os.read(fd, 1).lower().replace(b"\r", b"\n")
+        if not first or first in CANCEL_KEYS:
+            return b""
+        rest = _read_burst(fd, BURST_GAP)
+        if not rest and first == b"\x1b":
+            return b""
+        if not rest and first in accepted:
+            return first
+        if b"\x03" in rest or b"\x03" in _read_burst(fd, QUIET_GAP):
+            return b""
 
 
-def cmd_tty_choice(keys: str) -> None:
+def cmd_tty_choice(keys: str = "") -> None:
     message = safe_terminal_text(sys.stdin.read())
-    accepted = {key.encode() for key in keys}
+    accepted = {key.encode() for key in keys or "\nye"}
     fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
     original = termios.tcgetattr(fd)
     try:
@@ -36,15 +47,12 @@ def cmd_tty_choice(keys: str) -> None:
         settings[6][termios.VTIME] = 0
         termios.tcsetattr(fd, termios.TCSAFLUSH, settings)
         os.write(fd, b"\x1b[0m" + message.encode())
-        while True:
-            choice = _read_key(fd).lower().replace(b"\r", b"\n")
-            if not choice or choice in CANCEL_KEYS:
-                os.write(fd, b"\ncancelled\n")
-                raise SystemExit(1)
-            if choice in accepted:
-                break
+        choice = _read_choice(fd, accepted)
+        if not choice:
+            os.write(fd, b"\ncancelled\n")
+            raise SystemExit(1)
         os.write(fd, b"\n")
-        sys.stdout.write(choice.decode())
+        sys.stdout.write("enter" if keys and choice == b"\n" else choice.decode())
     finally:
         termios.tcsetattr(fd, termios.TCSAFLUSH, original)
         os.close(fd)
