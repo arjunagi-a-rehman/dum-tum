@@ -567,6 +567,8 @@ class TestSecretRedaction(unittest.TestCase):
         for chunk in ("--a-", "A_", "curl -u ", "http://", "a://b:", "API_KEY='", "pass",
                       "Cookie:a=b;", "a://", "--password-"):
             fixit_ai.redact_secrets(chunk * (8000 // len(chunk)))
+        for chunk in ("$''", "'a'", '"a"', "\\\\", "$'\\'", "$a"):
+            fixit_ai.redact_secrets("a=" + chunk * (8000 // len(chunk)) + '"')
         self.assertLess(time.monotonic() - started, 10)
 
     def test_multiple_values_are_fully_redacted(self):
