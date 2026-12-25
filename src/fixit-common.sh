@@ -581,6 +581,10 @@ _fx_antigravity_stop() {
   unset _FX_AGY_SESSION_DIR _FX_AGY_SESSION_CONFIG
 }
 
+if [[ -d "${_FX_AGY_SESSION_DIR:-}" ]]; then
+  _fx_antigravity_stop
+fi
+
 _fx_ai_antigravity() {  # $* = intent
   local prompt body response rc=0 executable margs=()
   _fx_antigravity_confinement_supported || { _fx_confinement_error antigravity; return; }
@@ -624,7 +628,7 @@ _fx_ai_resolve() {   # called with the full original line
   if ! _fx_ai_ready; then
     case "${FX_PROVIDER:-openrouter}" in
       openrouter)
-        printf '\033[31m? set OPENROUTER_API_KEY for AI (or FX_PROVIDER=openai|anthropic|gemini|opencode|claude|codex|antigravity)\033[0m\n' >&2
+        printf '\033[31m? set OPENROUTER_API_KEY for AI (or FX_PROVIDER=openai|anthropic|gemini|opencode|claude|antigravity)\033[0m\n' >&2
         ;;
       openai)
         printf '\033[31m? set OPENAI_API_KEY for AI\033[0m\n' >&2

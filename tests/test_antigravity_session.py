@@ -305,6 +305,40 @@ class AntigravitySessionTests(unittest.TestCase):
                 self.assertIn("first-model", launches[0]["args"])
                 self.assertIn("second-model", launches[1]["args"])
 
+    def test_loading_a_new_version_replaces_the_running_helper(self):
+        old = self.tmpdir / "old"
+        shutil.copytree(ROOT / "src", old, ignore=shutil.ignore_patterns("__pycache__"))
+        helper = old / "fixit_ai" / "antigravity.py"
+        source = helper.read_text()
+        answer = 'response = _antigravity_response('
+        self.assertEqual(source.count(answer), 1)
+        helper.write_text(source.replace(
+            answer, 'response = _session_response(1, "", "old helper") if True else _antigravity_response('))
+        for shell in SHELLS:
+            name = "fixit.zsh" if "zsh" in shell else "fixit.bash"
+            with self.subTest(shell=shell):
+                script = f"""
+                    source {shlex.quote(str(old / name))}
+                    _FX_ANTIGRAVITY_CONFINEMENT_SUPPORTED=1
+                    _fx_ai_antigravity first
+                    printf 'before:%s\\n' "$?"
+                    before="$_FX_AGY_SESSION_DIR"
+                    [[ -S "$before/session.sock" ]] || exit 3
+                    source {shlex.quote(str(ROOT / "src" / name))}
+                    [[ ! -e "$before" ]] || exit 4
+                    _FX_ANTIGRAVITY_CONFINEMENT_SUPPORTED=1
+                    _fx_ai_antigravity second
+                    printf 'after:%s\\n' "$?"
+                    _fx_antigravity_stop
+                """
+                result = subprocess.run(
+                    [shell, "-c", script], cwd=self.tmpdir, env=self.env, text=True,
+                    capture_output=True, timeout=25, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("before:1\n", result.stdout)
+                self.assertTrue(result.stdout.endswith("ls -la\nafter:0\n"), result.stdout)
+
     def test_shell_unload_cleans_up_session(self):
         for shell in SHELLS:
             with self.subTest(shell=shell):

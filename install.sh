@@ -2099,7 +2099,7 @@ Try:
 
 Change provider later:
 
-  export FX_PROVIDER="opencode"   # or claude | codex | antigravity | openrouter | openai | anthropic | gemini | none
+  export FX_PROVIDER="opencode"   # or claude | antigravity | openrouter | openai | anthropic | gemini | none
   export FX_MODEL="..."           # optional; unset follows the provider default
   # key-based providers only:
   export OPENROUTER_API_KEY="sk-or-v1-..."   # or OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY
