@@ -1040,7 +1040,7 @@ discover_ai_clis() {
     ok "Detected Claude Code CLI ($(command -v claude))"
   fi
   if [[ "$HAVE_CODEX" -eq 1 ]]; then
-    ok "Detected Codex CLI ($(command -v codex))"
+    info "Found Codex CLI ($(command -v codex)), but it is not supported: its sandbox does not block every tool"
   fi
   if [[ "$HAVE_ANTIGRAVITY" -eq 1 ]]; then
     ok "Detected Antigravity CLI ($(command -v agy))"
@@ -1177,6 +1177,12 @@ select_provider() {
   labels+=("Gemini"); values+=("gemini")
   [[ "$hint" == "gemini" ]] && default=$i
   i=$((i+1))
+  if [[ "$HAVE_ANTIGRAVITY" -eq 1 ]]; then
+    printf "  [%d] Antigravity CLI (uses your local agy auth; no verified tool block)\n" "$i"
+    labels+=("Antigravity CLI"); values+=("antigravity")
+    [[ "$hint" == "antigravity" ]] && default=$i
+    i=$((i+1))
+  fi
   printf "  [%d] Skip AI (local typos only)\n" "$i"
   labels+=("Skip"); values+=("none")
   [[ "$hint" == "none" ]] && default=$i
@@ -1184,7 +1190,13 @@ select_provider() {
   if [[ "$HAVE_OPENCODE" -eq 0 && "$HAVE_CLAUDE" -eq 0 ]]; then
     echo "  (tip: supported opencode or claude versions can use your existing login)"
   fi
-  [[ -n "$hint" ]] && echo "  (current shell/env default: $hint)"
+  if [[ -n "$hint" && "${values[$((default-1))]}" == "$hint" ]]; then
+    echo "  (current shell/env default: $hint)"
+  elif [[ "$hint" == "codex" ]]; then
+    warn "Your current provider, codex, is not supported; pick another"
+  elif [[ -n "$hint" ]]; then
+    warn "Your current provider, $hint, was not found on PATH; pick another or install it and re-run"
+  fi
 
   local choice
   printf "Select [1-%d] (default %d): " "${#values[@]}" "$default"
