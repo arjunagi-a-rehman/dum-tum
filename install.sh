@@ -498,7 +498,7 @@ install_directory_is_exclusive() {
   unexpected="$(find "$target" -mindepth 1 -maxdepth 1 \
     ! \( -name fixit-common.sh -o -name fixit.zsh -o -name fixit.bash \
          -o -name fixit-ai.py -o -name "$RUNTIME_PACKAGE" \
-         -o -name "$INSTALL_SENTINEL" -o -name "$AI_APPROVALS" \) \
+         -o -name "$INSTALL_SENTINEL" -o \( -name "$AI_APPROVALS" -type f \) \) \
     -print -quit)" || return 1
   [[ -z "$unexpected" ]]
 }

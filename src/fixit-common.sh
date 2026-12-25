@@ -333,7 +333,7 @@ _fx_confirm_ai_send() {
   fi
   typed="${typed#"${typed%%[![:space:]]*}"}"
   typed="${typed%"${typed##*[![:space:]]}"}"
-  if [[ "${FX_AI_CONFIRM:-once}" == once ]]; then
+  if [[ "${FX_AI_CONFIRM-once}" == once ]]; then
     if ! _fx_ai_provider_approved "$provider"; then
       remember=1
       note="If you send this, later requests to $provider go without asking."$'\n'"To be asked every time, set FX_AI_CONFIRM=always."$'\n'

@@ -119,15 +119,16 @@ class SendApprovalTest(unittest.TestCase):
 
     def test_always_asks_every_time(self):
         for session in self.sessions():
-            for value in ("always", "Always", "1"):
+            for value in ("always", "Always", "1", "''"):
                 session.command(f"FX_AI_CONFIRM={value}")
                 self.assertNotIn("without asking", self.approve(session))
                 self.assertFalse(self.record.exists())
             session.command("FX_AI_CONFIRM=once")
             self.approve(session)
             self.go_straight(session)
-            session.command("FX_AI_CONFIRM=always")
-            self.cancel(session)
+            for value in ("always", "''"):
+                session.command(f"FX_AI_CONFIRM={value}")
+                self.cancel(session)
 
     def test_asks_again_when_something_was_redacted(self):
         for session in self.sessions():
