@@ -85,6 +85,19 @@ class SecurityRegressionTest(unittest.TestCase):
                                         text=True, timeout=5)
                 self.assertEqual(json.loads(result.stdout)["untrusted_context"]["aliases"], "")
 
+    def test_complete_alias_that_ends_at_the_size_limit_is_kept(self):
+        for shell in filter(None, (shutil.which("bash"), shutil.which("zsh"))):
+            for size, kept in ((2999, True), (3000, True), (3001, False)):
+                with self.subTest(shell=shell, size=size):
+                    script = (f"source {shlex.quote(str(ROOT / 'src/fixit-common.sh'))}; "
+                              f"alias() {{ printf 'a='; printf '%{size - 2}s' '' | tr ' ' x; printf '\\nb=git\\n'; }}; "
+                              "_fx_ai_user_payload 'list files'")
+                    result = subprocess.run([shell, "-c", script], capture_output=True,
+                                            text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    aliases = json.loads(result.stdout)["untrusted_context"]["aliases"]
+                    self.assertEqual(aliases, "a=" + "x" * (size - 2) if kept else "")
+
     def test_provider_stderr_cannot_change_terminal_state(self):
         child = "import sys; sys.stderr.buffer.write(b'\\x1b[8mconcealed\\r\\xc2\\x9b')"
         result = subprocess.run(["python3", str(ROOT / "src/fixit-ai.py"), "timeout", "2",

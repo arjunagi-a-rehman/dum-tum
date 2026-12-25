@@ -306,7 +306,7 @@ _fx_ai_user_payload() {
   local hints
   hints="$(alias 2>/dev/null)"
   if [[ ${#hints} -gt 3000 ]]; then
-    hints=$'\n'"${hints:0:3000}"
+    hints=$'\n'"${hints:0:3001}"
     hints="${hints%$'\n'*}"
     hints="${hints#$'\n'}"
   fi

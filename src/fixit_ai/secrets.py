@@ -69,7 +69,7 @@ _HEADER = re.compile(
 )
 
 _COOKIE = re.compile(
-    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=(?:"[^"\r\n=]*"|\'[^\'\r\n=]*\'|[^\s=;,"\'\ufdd0])*["\']?\ufdd0|(?:\\?["\'])?[^\s=;,"\']+=))'
+    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=(?:"[^"\r\n=\ufde8]*"|\'[^\'\r\n=\ufde8]*\'|[^\s=;,"\'\ufde8])*(?:"[^"\r\n=\ufde8]*|\'[^\'\r\n=\ufde8]*)?\ufde8|(?:\\?["\'])?[^\s=;,"\']+=))'
 )
 _COOKIE_MORE = re.compile(r'(?:;[ \t]*|[&|]+)(?=[^\s;&|"\'])')
 
@@ -83,15 +83,20 @@ _LABEL = re.compile(
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
-    r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*(?:["\']?\ufdd0|"[^"\r\n:\ufdd3]*\ufdd3))|'
+    r'(?:(?=(?:"[^"\r\n:\ufdd3]*"|\'[^\'\r\n:\ufdd3]*\'|\\.|[^\s:"\'\\\ufdd3])*(?:"[^"\r\n:\ufdd3]*|\'[^\'\r\n:\ufdd3]*)?\ufdd3)|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
-    r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\'])|'
-    r'\\?:(?!//|["\']\[REDACTED\]["\'](?!\w)|\[REDACTED\](?:["\'\s]|$))))|'
+    r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\'](?!["\']?\w))|'
+    r'\\?:(?!//|["\']\[REDACTED\]["\'](?!["\']?\w)|\[REDACTED\](?:["\'\s]|$))))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
     r'(?:(?=(?-i:rint(?:0|f|x)?|rune|ath|erm|v)(?P<option>\'\\\'\'{0,2}|\\"|["\']?)(?:[\s;&|)`]|$)))?'
     r'))'
+)
+
+_COMMAND_START = re.compile(
+    r'(?:^|[;&|(){`\n]|(?:=|\s-c\s+)["\'])\s*(?:(?:sudo|exec|command|env|time|nohup|do|then|else)\s+|\w+=[^\s"\']*\s+)*'
+    r'(?:[^\s;&|(){}`"\']*/)?\Z'
 )
 
 _VALUE_PATTERNS = (
@@ -143,7 +148,8 @@ _ALIAS = re.compile(_ALIAS_START + r"+(?<!=)(?:\n|\Z)")
 _CUT_ALIAS = re.compile(_ALIAS_START + r"*(?:\$'(?:\\.|[^'\\])*|'[^']*|\"(?:\\.|[^\"\\])*)\Z")
 _KEPT_ESCAPE = "\ufdd2"
 _HAS_COLON = "\ufdd3"
-_SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd3?\ufdd1")
+_HAS_EQUALS = "\ufde8"
+_SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd3?\ufde8?\ufdd1")
 _ANSI_REST = re.compile(r"(?s)'(?:\\.|[^'\\])*'")
 _BACKTICKS = re.compile(r"(?s)`(?:\\.|[^`\\])*`")
 _MAX_DEPTH = 20
@@ -151,6 +157,7 @@ _ESCAPED_MARKS = "".join(chr(0xfdd4 + depth) for depth in range(_MAX_DEPTH))
 _RESERVED = re.compile("[\ufdd0-\ufdef]")
 _ADJOINING = re.compile(r"""["'][\ufdd4-\ufdef]*[^\s;&|<>(),}\]:\\\ufdd4-\ufdef]""")
 _ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
+_OPENS_WORD = re.compile(r"(?:^|[\s=(;|&:,$]|(?:^|\s)-\w)\Z")
 _REDACTED = "[REDACTED]"
 
 
@@ -229,8 +236,14 @@ def _value_end(text: str, start: int, outer: str) -> int:
     return min(index, len(text))
 
 
-def _redact_baseline(match) -> str:
+def _redact_baseline(match, enclosing: list) -> str:
     prefix = match.group("prefix")
+    start = match.end("prefix")
+    opened = enclosing[start]
+    if match.group("bare") is None and opened >= 0 and _OPENS_WORD.search(match.string[max(0, opened - 3):opened]):
+        outer = match.string[opened]
+        if outer != match.string[start] and match.string.find(outer, start, match.end()) >= 0:
+            return match.group()
     if match.group("double") is not None:
         return f'{prefix}"{_REDACTED}"'
     if match.group("single") is not None:
@@ -272,7 +285,8 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
         start = end = match.end()
         opened, outer, parent = _innermost_quote(text, enclosing[start], match.end("name"))
         option = match.groupdict().get("option")
-        if option is not None and (option in ("", outer) or "\\" in option):
+        if option is not None and (option in ("", outer) or "\\" in option) and not _COMMAND_START.search(
+                text, max(0, match.start("name") - 200), match.start("name")):
             match = pattern.search(text, end)
             continue
         adjoining = _ADJOINING.match(text, start) and text[start + 1] != parent
@@ -358,8 +372,11 @@ def _hides_misplaced_quotes(text: str, quoted: bool, set_aside: list, depth: int
 
 def _redact_backticks(text: str, in_double: bool, set_aside: list, depth: int) -> str:
     """Redact inside backticks, or hide them all when it is unclear what their quotes mean."""
-    escaped = len(_escaped_quotes(text)) if in_double else 0
-    unclear = escaped > 0 and (escaped % 2 == 1 or escaped < text.count('"'))
+    quotes = _escaped_quotes(text) if in_double else []
+    escaped = len(quotes)
+    enclosing = _enclosing_quotes(text) if quotes else []
+    unclear = escaped % 2 == 1 or 0 < escaped < text.count('"') or (
+        sum(enclosing[index] < 0 for index in quotes) % 2 == 1)
     mark = _ESCAPED_MARKS[depth]
     inner = _unescape_double(text, mark, escaped > 0)
     redacted = _redact(inner, False, set_aside, depth + 1)
@@ -401,6 +418,14 @@ def _substitution_end(text: str, start: int) -> int:
     return -1
 
 
+def _set_aside(contents: str, original: str, set_aside: list) -> str:
+    """Store contents and return a placeholder that tells later rules which separators the original held."""
+    set_aside.append(contents)
+    colon = _HAS_COLON if re.search(r":(?!//)|" + _HAS_COLON, original) else ""
+    equals = _HAS_EQUALS if re.search("[=" + _HAS_EQUALS + "]", original) else ""
+    return f"\ufdd0{len(set_aside) - 1}{colon}{equals}\ufdd1"
+
+
 def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
     """Redact each $(...) or `...` that contains quotes as its own command, and set it aside."""
     if depth >= _MAX_DEPTH or not ("$(" in text or "`" in text):
@@ -434,9 +459,7 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
                     contents = _redact_backticks(text[start:end], in_double, set_aside, depth)
                 else:
                     contents = _redact(text[start:end], False, set_aside, depth + 1)
-                set_aside.append(contents)
-                colon = _HAS_COLON if re.search(r":(?!//)", text[start:end]) else ""
-                parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}{colon}\ufdd1"))
+                parts.extend((text[copied:start], _set_aside(contents, text[start:end], set_aside)))
                 copied = end
             index = max(index, after)
         index += 1
@@ -488,8 +511,7 @@ def _redact_nested_quotes(match, set_aside: list, depth: int) -> str:
         return original
     size = len(opening) if original.startswith(opening) and original.endswith(opening[-1]) else 0
     end = len(original) - (1 if size else 0)
-    set_aside.append(original[size:end])
-    return f"{original[:size]}\ufdd0{len(set_aside) - 1}\ufdd1{original[end:]}"
+    return original[:size] + _set_aside(original[size:end], inner + ":=", set_aside) + original[end:]
 
 
 def _redact(text: str, quoted: bool, set_aside: list, depth: int) -> str:
@@ -508,7 +530,9 @@ def _redact(text: str, quoted: bool, set_aside: list, depth: int) -> str:
     )
     text = _CREDENTIAL_URL.sub(r'\g<prefix>[REDACTED]', text)
     for pattern in _BASELINE_PATTERNS:
-        text = pattern.sub(_redact_baseline, text)
+        if pattern.search(text):
+            enclosing = _enclosing_quotes(text)
+            text = pattern.sub(lambda match: _redact_baseline(match, enclosing), text)
     text = _SLASHED_CREDENTIAL_URL.sub(r'\g<prefix>[REDACTED]', text)
     for pattern, whole_argument in _VALUE_PATTERNS:
         for _ in range(8 if pattern is _COMMAND_OPTION else 1):
