@@ -145,7 +145,7 @@ _KEPT_ESCAPE = "\ufdd2"
 _HAS_COLON = "\ufdd3"
 _SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd3?\ufdd1")
 _ANSI_REST = re.compile(r"(?s)'(?:\\.|[^'\\])*'")
-_BACKTICK_REST = re.compile(r"(?s)(?:\\.|[^`\\])*`")
+_BACKTICKS = re.compile(r"(?s)`(?:\\.|[^`\\])*`")
 _MAX_DEPTH = 20
 _ESCAPED_MARKS = "".join(chr(0xfdd4 + depth) for depth in range(_MAX_DEPTH))
 _RESERVED = re.compile("[\ufdd0-\ufdef]")
@@ -340,30 +340,30 @@ def _escape_double(text: str, mark: str, quote: bool) -> str:
     return re.sub(mark + r"(\\*)([$`])|" + _KEPT_ESCAPE + r"\\|[\\\"]", encode, text)
 
 
-def _escaped_quotes(text: str) -> set:
-    """Return whether double quotes in text are escaped: {True}, {False}, both, or empty."""
-    return {len(slashes) % 2 == 1 for slashes in re.findall(r'(\\*)"', text)}
+def _escaped_quotes(text: str, backticks: bool, in_double: bool) -> tuple:
+    """Return whether to unescape the double quotes in a substitution, and whether some are plain."""
+    if not (backticks and in_double):
+        text = _BACKTICKS.sub(lambda match: "x" * len(match[0]), text)
+    slashes = {match.end() - 1: len(match[1]) % 2 == 1 for match in re.finditer(r'(\\*)"', text)}
+    escaped = [index for index in slashes if slashes[index]]
+    plain = len(escaped) < len(slashes)
+    if escaped and not (in_double and (backticks or not plain)):
+        enclosing = _enclosing_quotes(text)
+        return any(enclosing[index] < 0 for index in escaped), plain
+    return bool(escaped), plain
 
 
-def _redact_backticks(text: str, in_double: bool, set_aside: list, depth: int) -> str:
+def _redact_substitution(text: str, backticks: bool, in_double: bool, set_aside: list, depth: int) -> str:
+    quote, plain = _escaped_quotes(text, backticks, in_double)
+    if not quote and not backticks:
+        return _redact(text, False, set_aside, depth + 1)
     mark = _ESCAPED_MARKS[depth]
-    escaped = _escaped_quotes(text) if in_double else set()
-    quote = True in escaped
-    mixed = len(escaped) == 2
     inner = _unescape_double(text, mark, quote)
     redacted = _redact(inner, False, set_aside, depth + 1)
+    mixed = quote and plain
     if redacted == inner:
         return _redact(text, False, set_aside, depth + 1) if mixed else text
     return _REDACTED if mixed else _escape_double(redacted, mark, quote)
-
-
-def _redact_substitution(text: str, in_double: bool, set_aside: list, depth: int) -> str:
-    if not in_double or _escaped_quotes(text) != {True}:
-        return _redact(text, False, set_aside, depth + 1)
-    mark = _ESCAPED_MARKS[depth]
-    inner = _unescape_double(text, mark, True)
-    redacted = _redact(inner, False, set_aside, depth + 1)
-    return text if redacted == inner else _escape_double(redacted, mark, True)
 
 
 def _substitution_end(text: str, start: int) -> int:
@@ -382,7 +382,7 @@ def _substitution_end(text: str, start: int) -> int:
         elif char == '"':
             closers.append('"')
         elif char == "`":
-            rest = _BACKTICK_REST.match(text, index + 1)
+            rest = _BACKTICKS.match(text, index)
             index = rest.end() - 1 if rest else index
         elif text.startswith("$(", index):
             closers.append(")")
@@ -421,15 +421,14 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
         elif char == "`" or text.startswith("$(", index):
             start = index + (1 if char == "`" else 2)
             if char == "`":
-                rest = _BACKTICK_REST.match(text, start)
+                rest = _BACKTICKS.match(text, index)
                 end = after = rest.end() - 1 if rest else -1
                 while end > start and text[end - 1] in _ESCAPED_MARKS:
                     end -= 1
             else:
                 end = after = _substitution_end(text, start)
             if end >= 0 and ("'" in text[start:end] or '"' in text[start:end]):
-                redact = _redact_backticks if char == "`" else _redact_substitution
-                contents = redact(text[start:end], in_double, set_aside, depth)
+                contents = _redact_substitution(text[start:end], char == "`", in_double, set_aside, depth)
                 set_aside.append(contents)
                 colon = _HAS_COLON if re.search(r":(?!//)", text[start:end]) else ""
                 parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}{colon}\ufdd1"))

@@ -581,6 +581,9 @@ class TestSecretRedaction(unittest.TestCase):
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
 
     def test_escaped_substitutions_are_redacted_at_their_own_quoting_level(self):
+        def alias(text):
+            return "a='" + text.replace("'", "'\\''") + "'"
+
         for raw, expected in (
             (r'''x="`curl -u \"me:pa&LEAK\" h`"''', r'''x="`curl -u \"me:[REDACTED]\" h`"'''),
             (r'''x="`curl -u \"$USER:pa&LEAK\" h`"''', r'''x="`curl -u \"$USER:[REDACTED]\" h`"'''),
@@ -593,13 +596,19 @@ class TestSecretRedaction(unittest.TestCase):
             (r'''x="$(curl -u \"me:pa&LEAK\" h)"''', r'''x="$(curl -u \"me:[REDACTED]\" h)"'''),
             (r'''x="$(curl -u \"me:a\\\"b LEAK\" h)"''', r'''x="$(curl -u \"me:[REDACTED]\" h)"'''),
             (r'''x="`curl -u \"me:pa&LEAK\" "https://h"`"''', 'x="`[REDACTED]`"'),
+            (r'''x="`curl -u \"me:pa&LEAK\" h | tr -d ',"'`"''', 'x="`[REDACTED]`"'),
+            (r'''x="$(curl -u \"me:pa&LEAK\" h | tr -d ',"')"''', 'x="$([REDACTED])"'),
+            (r'''x="$(curl -u \"me:two LEAK\" "$URL")"''', 'x="$([REDACTED])"'),
+            (r'''x="$(y=`curl -u \"me:pa&LEAK\" h` "$URL")"''', r'''x="$(y=`curl -u \"me:[REDACTED]\" h` "$URL")"'''),
+            (r'''x="$(ssh h "app --token \"two LEAK\"" | tr -d ',"')"''',
+             r'''x="$(ssh h "app --token \"[REDACTED]\"" | tr -d ',"')"'''),
             (r'''x="`cat "f"; app --token \"two LEAK\"`"''', 'x="`[REDACTED]`"'),
             (r'''x="`git log --format=\"%h\" "x"`"''', r'''x="`git log --format=\"%h\" "x"`"'''),
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), expected)
                 self.assertEqual(fixit_ai.redact_secrets(expected), expected)
-                self.assertEqual(fixit_ai.redact_aliases(f"a='{raw}'"), f"a='{expected}'")
+                self.assertEqual(fixit_ai.redact_aliases(alias(raw)), alias(expected))
 
     def test_every_curl_login_is_redacted(self):
         for raw in (
