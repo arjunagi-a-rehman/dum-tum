@@ -165,7 +165,7 @@ class SecurityRegressionTest(unittest.TestCase):
             session = ShellSession([shutil.which("zsh"), "-f", "-i"], tmp)
             try:
                 session.command(f"source {shlex.quote(str(ROOT / 'src/fixit.zsh'))}")
-                session.command(f"_FX_AI_APPROVED={shlex.quote(tmp + '/approved')}; FX_PROVIDER=openai; _fx_ai_ready() {{ return 0; }}; _fx_ai() {{ touch {shlex.quote(str(marker))}; echo ls; }}")
+                session.command(f"FX_AI_CONFIRM=always; FX_PROVIDER=openai; _fx_ai_ready() {{ return 0; }}; _fx_ai() {{ touch {shlex.quote(str(marker))}; echo ls; }}")
                 session.send("list all files\r")
                 output = session.read_until("[y] send  [n] cancel")
                 self.assertIn('"task": "list all files"', output)
@@ -182,7 +182,7 @@ class SecurityRegressionTest(unittest.TestCase):
             session = ShellSession([shutil.which("zsh"), "-f", "-i"], tmp)
             try:
                 session.command(f"source {shlex.quote(str(ROOT / 'src/fixit.zsh'))}")
-                session.command(f"_FX_AI_APPROVED={shlex.quote(tmp + '/approved')}; FX_PROVIDER=openai; _fx_ai_ready() {{ return 0; }}; _fx_ai() {{ sleep 1; printf 'touch %s\\n' {shlex.quote(str(marker))}; }}")
+                session.command(f"FX_AI_CONFIRM=always; FX_PROVIDER=openai; _fx_ai_ready() {{ return 0; }}; _fx_ai() {{ sleep 1; printf 'touch %s\\n' {shlex.quote(str(marker))}; }}")
                 session.send("list all files\r")
                 session.read_until("[y] send  [n] cancel")
                 session.send("y")

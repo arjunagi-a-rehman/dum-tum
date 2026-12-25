@@ -1102,8 +1102,8 @@ rmdir "$exclusive_target/.ai-approved"
 env HOME="$exclusive_home" FIXIT_HOME="$exclusive_target" PATH="$provider_fixture_path" SHELL=/bin/bash \
   "$ROOT/install.sh" --yes --skip-deps --skip-ai-test --provider none --shell bash \
     > "$exclusive_root/approved-update-output" 2>&1
-grep -qxF antigravity "$exclusive_target/.ai-approved"
-[[ "$(file_mode "$exclusive_target/.ai-approved")" == 600 ]] || fail
+[[ ! -e "$exclusive_target/.ai-approved" ]] || fail
+( umask 077; printf 'antigravity\n' > "$exclusive_target/.ai-approved" )
 env HOME="$exclusive_home" FIXIT_HOME="$exclusive_target" PATH="$provider_fixture_path" SHELL=/bin/bash \
   "$ROOT/install.sh" --uninstall > "$exclusive_root/approved-uninstall-output" 2>&1
 [[ ! -e "$exclusive_target" ]] || fail

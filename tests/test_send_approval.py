@@ -35,10 +35,9 @@ class SendApprovalTest(unittest.TestCase):
                 self.base = Path(tmp)
                 self.runtime = self.base / "runtime"
                 shutil.copytree(ROOT / "src", self.runtime,
-                                ignore=shutil.ignore_patterns("__pycache__", ".ai-approved"))
+                                ignore=shutil.ignore_patterns("__pycache__"))
                 self.work = self.base / "work"
                 self.work.mkdir()
-                self.record = self.runtime / ".ai-approved"
                 self.calls = self.base / "calls"
                 self.argv, self.adapter = argv, self.runtime / f"fixit.{name}"
                 self.open_sessions = []
@@ -90,89 +89,42 @@ class SendApprovalTest(unittest.TestCase):
         session.send("\x15")
         return output
 
-    def test_asks_once_per_provider_and_remembers_across_shells(self):
+    def test_sends_without_asking_by_default(self):
         for session in self.sessions():
-            output = self.approve(session)
-            self.assertIn("AI request to openai", output)
-            self.assertIn('"task": "' + ENGLISH + '"', output)
-            self.assertIn("later requests to openai go without asking", output)
-            self.assertIn("FX_AI_CONFIRM=always", output)
-            self.assertNotIn("$'", output)
-            self.assertEqual(self.record.read_text(), "openai\n")
-            self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
-            output = self.go_straight(session)
-            self.assertIn("…asking openai", output)
-            self.assertIn("→ echo hi", output)
-            self.go_straight(self.open())
-            other = self.open("gemini")
-            self.assertIn("AI request to gemini", self.approve(other))
-            self.go_straight(other)
-            self.assertEqual(self.record.read_text(), "openai\ngemini\n")
-            self.assertEqual(self.sent(), ["openai"] * 3 + ["gemini"] * 2)
+            for setting in ("unset FX_AI_CONFIRM", "FX_AI_CONFIRM=''", "FX_AI_CONFIRM=never", "FX_AI_CONFIRM=once"):
+                session.command(setting)
+                output = self.go_straight(session)
+                self.assertIn("…asking openai", output)
+                self.assertIn("→ echo hi", output)
+            self.go_straight(session, "Zq7xWv93kLmPqR")
+            self.go_straight(session, "fix")
+            (self.work / "ghp_abcdefghijklmnopqrstuvwxyz0123456789").touch()
+            self.go_straight(session)
+            self.assertEqual(self.sent(), ["openai"] * 7)
 
-    def test_cancel_sends_nothing_and_is_not_remembered(self):
+    def test_known_secret_shapes_are_still_blocked(self):
         for session in self.sessions():
-            self.cancel(session)
-            self.assertFalse(self.record.exists())
-            self.cancel(session)
+            session.send("zzdeploy --password hunter2secret\r")
+            output = session.read_until("looks like it contains a secret")
+            session.read_until_idle(PROMPT, idle=0.15)
+            self.assertNotIn("…asking", output)
             self.assertEqual(self.sent(), [])
 
     def test_always_asks_every_time(self):
         for session in self.sessions():
-            for value in ("always", "Always", "1", "''"):
+            for value in ("always", "Always", "1"):
                 session.command(f"FX_AI_CONFIRM={value}")
-                self.assertNotIn("without asking", self.approve(session))
-                self.assertFalse(self.record.exists())
-            session.command("FX_AI_CONFIRM=once")
-            self.approve(session)
-            self.go_straight(session)
-            for value in ("always", "''"):
-                session.command(f"FX_AI_CONFIRM={value}")
-                self.cancel(session)
-
-    def test_asks_again_when_something_was_redacted(self):
-        for session in self.sessions():
-            self.approve(session)
-            secret = self.work / "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
-            secret.touch()
-            output = self.cancel(session)
-            self.assertIn("looked like a password or key", output)
-            self.assertIn("[REDACTED", output)
-            self.assertNotIn(secret.name, output)
-            self.assertEqual(self.sent(), ["openai"])
-            secret.unlink()
-            self.go_straight(session)
-
-    def test_asks_again_for_a_single_unknown_word(self):
-        for session in self.sessions():
-            self.approve(session)
-            output = self.cancel(session, "Zq7xWv93kLmPqR")
-            self.assertIn("could be a password typed by mistake", output)
-            self.assertEqual(self.sent(), ["openai"])
-
-    def test_fix_asks_again_for_a_single_unknown_word(self):
-        for session in self.sessions():
-            self.approve(session)
-            for line in ("Zq7xWv93kLmPqR", "  Zq7xWv93kLmPqR  "):
-                self.cancel(session, line)
-                self.assertIn("could be a password typed by mistake", self.cancel(session, "fix"))
-            self.assertEqual(self.sent(), ["openai"])
-            session.command("false one two")
-            self.assertIn("…asking openai", self.go_straight(session, "fix"))
+                output = self.approve(session)
+                self.assertIn("AI request to openai", output)
+                self.assertIn('"task": "' + ENGLISH + '"', output)
+            self.cancel(session)
+            self.assertEqual(self.sent(), ["openai"] * 3)
 
     def test_no_terminal_means_nothing_is_sent(self):
         for session in self.sessions():
-            self.approve(session)
             output = session.command("_fx_ai_resolve list all files 2>/dev/null; printf 'STATUS=%s\\n' \"$?\"")
             self.assertIn("STATUS=1", output)
-            self.assertEqual(self.sent(), ["openai"])
-
-    def test_unwritable_install_directory_keeps_asking(self):
-        for session in self.sessions():
-            session.command("_FX_AI_APPROVED=/nonexistent/dir/approved")
-            self.assertNotIn("nonexistent", self.approve(session))
-            self.approve(session)
-            self.assertEqual(self.sent(), ["openai"] * 2)
+            self.assertEqual(self.sent(), [])
 
 
 if __name__ == "__main__":
