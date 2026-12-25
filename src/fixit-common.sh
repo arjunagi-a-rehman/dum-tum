@@ -306,8 +306,9 @@ _fx_ai_user_payload() {
   local hints
   hints="$(alias 2>/dev/null)"
   if [[ ${#hints} -gt 3000 ]]; then
-    hints="${hints:0:3000}"
+    hints=$'\n'"${hints:0:3000}"
     hints="${hints%$'\n'*}"
+    hints="${hints#$'\n'}"
   fi
   FX_TASK="$*" FX_SHELL_NAME="$(_fx_shell_name)" FX_ALIAS_HINTS="$hints" \
     python3 "$_FX_AI_PY" payload

@@ -2,14 +2,14 @@ import json
 import os
 import re
 
-from .secrets import redact_secrets
+from .secrets import redact_aliases, redact_secrets
 
 def cmd_payload() -> None:
     payload = {"os": os.uname().sysname, "shell": os.environ.get("FX_SHELL_NAME", ""),
                "task": redact_secrets(os.environ.get("FX_TASK", ""))}
     context = {"cwd": redact_secrets(os.getcwd()), "entries": [],
                "project": proj_hints(),
-               "aliases": redact_secrets(os.environ.get("FX_ALIAS_HINTS", "")[:3000])}
+               "aliases": redact_aliases(os.environ.get("FX_ALIAS_HINTS", "")[:3000])}
     with os.scandir() as entries:
         for entry in entries:
             context["entries"].append(redact_secrets(entry.name))

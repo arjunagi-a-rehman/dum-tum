@@ -69,7 +69,7 @@ _HEADER = re.compile(
 )
 
 _COOKIE = re.compile(
-    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=(?:"[^"\r\n=]*"|\'[^\'\r\n=]*\'|[^\s=;,"\'\ufdd0])*\ufdd0|(?:\\?["\'])?[^\s=;,"\']+=))'
+    r'(?i)\b' + _NAME + r'(?:set-)?cookie(?:\\?["\'])?\s*:(?:\\?\s)*(?=(?:"[^"\r\n=]*"|\'[^\'\r\n=]*\'|[^\s=;,"\'\ufdd0])*["\']?\ufdd0|(?:\\?["\'])?[^\s=;,"\']+=))'
 )
 _COOKIE_MORE = re.compile(r'(?:;[ \t]*|[&|]+)(?=[^\s;&|"\'])')
 
@@ -77,13 +77,13 @@ _LABEL = re.compile(
     r'(?i)(?<![A-Z0-9_])(?:\\?["\'])?' + _NAME +
     r'api[-_ ]?key|access[-_ ]?key|client[-_ ]?secret|password|passwd|passphrase|'
     r'auth[-_ ]?token|token|secret|credentials?'
-    r')(?:\\?["\'])?\s*(?:=\s*|:\s+|:(?=\\?["\']))'
+    r')(?:\\?["\'])?\s*(?:=\s*|:\s+|:(?=(?:\\|\$)?["\']))'
 )
 
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
-    r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*\ufdd0)|'
+    r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*["\']?\ufdd0)|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?\\?:(?!//))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
@@ -125,15 +125,20 @@ _HIGH_CONFIDENCE_KEYS = re.compile(
     r')(?![A-Za-z0-9_-])'
 )
 
+_ESCAPED_STRING = re.compile(
+    r"""(?s)\\(["'])(?:\\\\(?:\\.|[^\\])|(?!\\\1)\\[^\\]|[^\\])*?\\\1"""
+)
 _CONTRACTION = re.compile(r"(?i:(?<=[a-z])'(?=(?:t|s|re|ve|ll|d|m)\b))")
 _QUOTED_WORD = re.compile(
     r'(?s)"(?P<double>(?:\\.|[^"\\\r\n])*)"|' + _CONTRACTION.pattern +
     r"|\$'(?P<ansi>(?:\\.|[^'\\])*)'?|(?P<word>(?:'[^']*'|\\')+(?:'[^']*\Z)?)|\\."
 )
-_ALIAS = re.compile(
+_ALIAS_START = (
     r"(?s)(?:alias (?:-- )?)?(?:'[^']*'|\\.|[^\s'\"\\=])+="
-    r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.|\$(?!')|[^\s'\"\\$])+(?<!=)(?:\n|\Z)"
+    r"(?:\$'(?:\\.|[^'\\])*'|'[^']*'|\"(?:\\.|[^\"\\])*\"|\\.|\$(?!')|[^\s'\"\\$])"
 )
+_ALIAS = re.compile(_ALIAS_START + r"+(?<!=)(?:\n|\Z)")
+_CUT_ALIAS = re.compile(_ALIAS_START + r"*(?:\$'(?:\\.|[^'\\])*|'[^']*|\"(?:\\.|[^\"\\])*)\Z")
 _KEPT_ESCAPE = "\ufdd2"
 _SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd1")
 _RESERVED = re.compile("[\ufdd0-\ufdd2]")
@@ -194,9 +199,11 @@ def _value_end(text: str, start: int, outer: str) -> int:
                     if outer:
                         break
                 else:
-                    closing = text.find(text[index:index + 2], index + 2)
-                    if closing >= 0:
-                        return closing + 2
+                    closing = _ESCAPED_STRING.match(text, index)
+                    if closing is None:
+                        closing = re.compile(r"(?s)\\([\"']).*?\\\1").match(text, index)
+                    if closing:
+                        return closing.end()
             index += 2
             continue
         if char in "\"'":
@@ -274,7 +281,10 @@ def _redact_values(text: str, pattern, whole_argument: bool, quoted: bool) -> st
             if (outer and text[end:end + 1] == outer and text[end + 1:end + 2] != parent
                     and (_ADJOINING.match(text, end) or text.startswith("'\\''", end))):
                 parts.extend((text[copied:end + 1], _REDACTED))
-                end = copied = _value_end(text, end + 1, parent)
+                end += 1
+                while text.startswith("\\'", end):
+                    end += 2
+                end = copied = _value_end(text, end, parent)
         match = pattern.search(text, max(end, match.start() + 1))
     parts.append(text[copied:])
     return "".join(parts)
@@ -324,8 +334,10 @@ def _redact_nested_quotes(match, set_aside: list) -> str:
         ) + opening[-1]
     elif _REDACTED not in original:
         return original
-    set_aside.append(original)
-    return f"\ufdd0{len(set_aside) - 1}\ufdd1"
+    size = len(opening) if original.startswith(opening) and original.endswith(opening[-1]) else 0
+    end = len(original) - (1 if size else 0)
+    set_aside.append(original[size:end])
+    return f"{original[:size]}\ufdd0{len(set_aside) - 1}\ufdd1{original[end:]}"
 
 
 def _redact(text: str, quoted: bool) -> str:
@@ -351,15 +363,19 @@ def _redact(text: str, quoted: bool) -> str:
 
 
 def redact_secrets(text: str) -> str:
-    """Redact each leading line of `alias` output by itself, then the remaining text."""
-    text = _RESERVED.sub("", text)
+    return _RESERVED.sub("", _redact(_RESERVED.sub("", text), False))
+
+
+def redact_aliases(text: str) -> str:
+    """Redact each line of `alias` output by itself, and drop a last one that was cut off."""
     parts = []
     start = 0
     while start < len(text) and (match := _ALIAS.match(text, start)):
-        parts.append(_redact(match[0], False))
+        parts.append(redact_secrets(match[0]))
         start = match.end()
-    parts.append(_redact(text[start:], False))
-    return _RESERVED.sub("", "".join(parts))
+    if not _CUT_ALIAS.match(text, start):
+        parts.append(redact_secrets(text[start:]))
+    return "".join(parts)
 
 
 def has_secrets(text: str) -> bool:

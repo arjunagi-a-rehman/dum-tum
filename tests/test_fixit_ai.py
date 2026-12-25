@@ -353,6 +353,9 @@ class TestSecretRedaction(unittest.TestCase):
             "API_KEY=\nLEAK",
             "a='ls'\nAPI_KEY=\nLEAK",
             "a=PGPASSWORD=\nLEAK",
+            "F=--token\nLEAK",
+            "x=password:\nLEAK",
+            "H=Authorization:\nLEAK",
             "curl -H 'Cookie: a=b c=LEAK; it'\\''s=1' https://example.com",
             "'password: one ''LEAK'",
             'a="app --token it\\\\\'sLEAK go"',
@@ -489,7 +492,7 @@ class TestSecretRedaction(unittest.TestCase):
                     "alias st='git status'",
                 ))
                 with self.subTest(text=text):
-                    redacted = fixit_ai.redact_secrets(text)
+                    redacted = fixit_ai.redact_aliases(text)
                     self.assertNotIn("LEAK", redacted)
                     self.assertTrue(redacted.endswith("\nalias st='git status'"), redacted)
                     self.assertIn("\nalias b='", redacted)
@@ -504,6 +507,11 @@ class TestSecretRedaction(unittest.TestCase):
             'curl -H Cookie:a"=LEAK; token=\\"x\\"" https://x',
             'ssh h "curl -H Cookie:\\ s=LEAK x; app --token \\"x\\""',
             'ssh h "app --token \\"x\\"; curl -u me\\:LEAK x"',
+            """curl -d '{"secret":"{\\"token\\":\\"x\\",\\"pin\\":\\"LEAK\\"}"}' https://x""",
+            """curl -d '{"credentials":"{\\"password\\":\\"x\\",\\"client_id\\":\\"LEAK\\"}"}' x""",
+            """curl -d '{"password":"a\\"LEAK token=x"}' https://x""",
+            """x="$(curl -d "{\\"password\\": \\"aa\\\\\\"LEAK\\"}" https://x)\"""",
+            "curl -u 'me:aa'\\''b'\\''LEAK' https://x",
             "curl -H Cookie:\\ 'token='\\''x'\\''; s=LEAK' https://x",
             'curl -d "{\\\'password\\\': \\\'LEAK\\\', \\"token\\": \\"x\\"}" https://x',
             "tool $'{\\\"password\\\": \\\"LEAK\\\", \\'token\\': \\'x\\'}'",
@@ -511,6 +519,14 @@ class TestSecretRedaction(unittest.TestCase):
             for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
                 with self.subTest(text=text):
                     self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
+    def test_alias_that_was_cut_off_is_dropped(self):
+        whole = "alias a='git status'\n"
+        for cut in ("alias b='curl -u '\\''me:two LEAK", "b=$'cd x\\nLEAK", "alias b='cd x\nLEAK", 'b="LEAK'):
+            with self.subTest(cut=cut):
+                self.assertEqual(fixit_ai.redact_aliases(whole + cut), whole)
+                self.assertEqual(fixit_ai.redact_aliases(cut), "")
+        self.assertEqual(fixit_ai.redact_aliases(whole + "b=ls"), whole + "b=ls")
 
     def test_text_around_a_nested_secret_is_preserved(self):
         cases = (

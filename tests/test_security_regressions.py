@@ -59,13 +59,13 @@ class SecurityRegressionTest(unittest.TestCase):
             with self.subTest(shell=shell):
                 script = (f"source {shlex.quote(str(ROOT / 'src/fixit-common.sh'))}; "
                           "set -e; set -o pipefail; "
-                          "alias() { printf '%260000s' '' | tr ' ' A; }; "
+                          "alias() { printf '%260000s' '' | sed 's/          /a=bbbbbbb,/g' | tr , '\\n'; }; "
                           "_fx_ai_user_payload 'list files'")
                 result = subprocess.run([shell, "-c", script], capture_output=True,
                                         text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 payload = json.loads(result.stdout)
-                self.assertEqual(payload["untrusted_context"]["aliases"], "A" * 3000)
+                self.assertEqual(payload["untrusted_context"]["aliases"], "\n".join(["a=bbbbbbb"] * 300))
 
     def test_alias_cut_off_by_the_size_limit_is_not_sent(self):
         for shell in filter(None, (shutil.which("bash"), shutil.which("zsh"))):
@@ -80,6 +80,10 @@ class SecurityRegressionTest(unittest.TestCase):
                 aliases = json.loads(result.stdout)["untrusted_context"]["aliases"]
                 self.assertIn("a1='echo AAA", aliases)
                 self.assertNotIn("b2", aliases)
+                huge = script.replace("%2900s", "%3100s")
+                result = subprocess.run([shell, "-c", huge], capture_output=True,
+                                        text=True, timeout=5)
+                self.assertEqual(json.loads(result.stdout)["untrusted_context"]["aliases"], "")
 
     def test_provider_stderr_cannot_change_terminal_state(self):
         child = "import sys; sys.stderr.buffer.write(b'\\x1b[8mconcealed\\r\\xc2\\x9b')"
