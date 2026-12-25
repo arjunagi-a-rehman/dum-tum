@@ -591,6 +591,10 @@ class TestSecretRedaction(unittest.TestCase):
              r'''ssh h "echo $HOME \$X; x=\"\$(curl -d \"password=[REDACTED]\" h)\""'''),
             (r'''ssh h "x=\`app --token \"two LEAK\"\`"''', r'''ssh h "x=\`app --token \"[REDACTED]\"\`"'''),
             (r'''x="$(curl -u \"me:pa&LEAK\" h)"''', r'''x="$(curl -u \"me:[REDACTED]\" h)"'''),
+            (r'''x="$(curl -u \"me:a\\\"b LEAK\" h)"''', r'''x="$(curl -u \"me:[REDACTED]\" h)"'''),
+            (r'''x="`curl -u \"me:pa&LEAK\" "https://h"`"''', 'x="`[REDACTED]`"'),
+            (r'''x="`cat "f"; app --token \"two LEAK\"`"''', 'x="`[REDACTED]`"'),
+            (r'''x="`git log --format=\"%h\" "x"`"''', r'''x="`git log --format=\"%h\" "x"`"'''),
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), expected)

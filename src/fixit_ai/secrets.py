@@ -340,27 +340,30 @@ def _escape_double(text: str, mark: str, quote: bool) -> str:
     return re.sub(mark + r"(\\*)([$`])|" + _KEPT_ESCAPE + r"\\|[\\\"]", encode, text)
 
 
-def _quotes_are_escaped(text: str) -> bool:
-    quotes = re.findall(r'(\\*)"', text)
-    return bool(quotes) and all(len(slashes) % 2 for slashes in quotes)
+def _escaped_quotes(text: str) -> set:
+    """Return whether double quotes in text are escaped: {True}, {False}, both, or empty."""
+    return {len(slashes) % 2 == 1 for slashes in re.findall(r'(\\*)"', text)}
 
 
 def _redact_backticks(text: str, in_double: bool, set_aside: list, depth: int) -> str:
     mark = _ESCAPED_MARKS[depth]
-    quote = in_double and _quotes_are_escaped(text)
-    if in_double and '"' in text and not quote:
-        return _redact(text, False, set_aside, depth + 1)
+    escaped = _escaped_quotes(text) if in_double else set()
+    quote = True in escaped
+    mixed = len(escaped) == 2
     inner = _unescape_double(text, mark, quote)
     redacted = _redact(inner, False, set_aside, depth + 1)
-    return text if redacted == inner else _escape_double(redacted, mark, quote)
+    if redacted == inner:
+        return _redact(text, False, set_aside, depth + 1) if mixed else text
+    return _REDACTED if mixed else _escape_double(redacted, mark, quote)
 
 
 def _redact_substitution(text: str, in_double: bool, set_aside: list, depth: int) -> str:
-    if not in_double or not _quotes_are_escaped(text):
+    if not in_double or _escaped_quotes(text) != {True}:
         return _redact(text, False, set_aside, depth + 1)
-    unescaped = text.replace('\\"', '"')
-    redacted = _redact(unescaped, False, set_aside, depth + 1)
-    return text if redacted == unescaped else redacted.replace('"', '\\"')
+    mark = _ESCAPED_MARKS[depth]
+    inner = _unescape_double(text, mark, True)
+    redacted = _redact(inner, False, set_aside, depth + 1)
+    return text if redacted == inner else _escape_double(redacted, mark, True)
 
 
 def _substitution_end(text: str, start: int) -> int:
@@ -428,7 +431,7 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
                 redact = _redact_backticks if char == "`" else _redact_substitution
                 contents = redact(text[start:end], in_double, set_aside, depth)
                 set_aside.append(contents)
-                colon = _HAS_COLON if re.search(r":(?!//)", contents) else ""
+                colon = _HAS_COLON if re.search(r":(?!//)", text[start:end]) else ""
                 parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}{colon}\ufdd1"))
                 copied = end
             index = max(index, after)
