@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import time
 import unittest
@@ -349,6 +350,34 @@ class TestSecretRedaction(unittest.TestCase):
             "tool --ask-pass --token LEAK",
             "PGPASSWORD=\npassword: LEAK",
             '"token=x"password: "LEAK"',
+            "API_KEY=\nLEAK",
+            "a='ls'\nAPI_KEY=\nLEAK",
+            "a=PGPASSWORD=\nLEAK",
+            "F=--token\nLEAK",
+            "x=password:\nLEAK",
+            "H=Authorization:\nLEAK",
+            "curl -H 'Cookie: a=b c=LEAK; it'\\''s=1' https://example.com",
+            "'password: one ''LEAK'",
+            'a="app --token it\\\\\'sLEAK go"',
+            'sh -c "app --password \\"two LEAK\\" go"',
+            "a='sh -c \"app --password \\\"two LEAK\\\" go\"'",
+            "a=$'echo x\\napp --token it\\\\\\'sLEAK'",
+            "find /etc/mysql -print -exec mysql -pLEAK ;",
+            "mysql -printLEAK db",
+            "mysql -path'LEAK' db",
+            "curl --user-agent=a:b --user me:LEAK https://example.com",
+            "mysql -pv'&LEAK' db",
+            'mysql -pv" LEAK" db',
+            "mysql -prune')LEAK' db",
+            "postgres://u:$PORT/LEAK@host/db",
+            "http://user:$PORT/LEAK@host",
+            "http://user:${PASS:-3000}/LEAK@host",
+            'curl -u "me:[REDACTED]"/LEAK https://example.com',
+            'curl -u "me:[REDACTED]"' "'-LEAK' https://example.com",
+            'curl -u "me:[REDACTED]"" LEAK" https://example.com',
+            "postgres://u:${PASS:-1234}/LEAK@host/db",
+            "postgres://u:$PASS/LEAK@host/db",
+            "postgres://u:$passport/LEAK@host/db",
         )
         for raw in cases:
             with self.subTest(raw=raw):
@@ -397,6 +426,370 @@ class TestSecretRedaction(unittest.TestCase):
                             self.assertEqual(redacted.count("\n"), text.count("\n"))
                             self.assertIn("git status", redacted)
 
+    def test_single_quoted_secrets_inside_single_quoted_aliases_are_redacted(self):
+        def posix(body):
+            return "'" + body.replace("'", "'\\''") + "'"
+
+        def zsh(body):
+            return "".join("\\'" if part == "'" else f"'{part}'"
+                           for part in re.split("(')", body) if part)
+
+        def rc_quotes(body):
+            return "'" + body.replace("'", "''") + "'"
+
+        def ansi(body):
+            return "$'" + f"cd x\n{body}".replace("'", "\\'").replace("\n", "\\n") + "'"
+
+        def nested(body):
+            return posix("sh -c " + posix(body))
+
+        commands = (
+            "mysql -p{} db",
+            "mysql -u root -p{} db",
+            "sshpass -p {} ssh host",
+            "sshpass -p{} ssh host",
+            "curl -u me:{} https://x",
+            "export DB_PASS={}; run",
+            "app --password {} go",
+            "app --password={} go",
+            "PGPASSWORD={} psql",
+            "psql && PGPASSWORD={}",
+        )
+        for command in commands:
+            for secret in ("'LEAK'", "'two LEAK'"):
+                for quote in (posix, zsh, rc_quotes, ansi, nested):
+                    alias = "a=" + quote(command.format(secret))
+                    other = quote("git log --format='%h'")
+                    for text in (alias, f"b={other}\n{alias}\nc='git status'"):
+                        with self.subTest(text=text):
+                            redacted = fixit_ai.redact_secrets(text)
+                            self.assertNotIn("LEAK", redacted)
+                            self.assertEqual(redacted.count("\n"), text.count("\n"))
+                            self.assertEqual("git status" in redacted, "git status" in text)
+                            self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+        self.assertEqual(
+            fixit_ai.redact_secrets("a='app --password '\\''two words'\\'' go'"),
+            "a='app --password '\\''[REDACTED]'\\'' go'",
+        )
+        self.assertNotIn("LEAK", fixit_ai.redact_secrets("a='sshpass -p '\\''cut off LEAK"))
+
+    def test_nested_secrets_in_neighbouring_aliases_do_not_expose_each_other(self):
+        def posix(body):
+            return "'" + body.replace("'", "'\\''") + "'"
+
+        commands = (
+            'curl -d "{{\\"user\\": \\"me\\", \\"password\\": \\"{}\\"}}" https://x',
+            'ssh prod "mysql -p{} db"',
+            'watch "sshpass -p {} ssh h"',
+            'echo "$(mysql -p"{}" db)"',
+            "ssh h \"echo 'hi there'; API_KEY='two {}'\"",
+            'curl -u "me:p {}" https://x',
+            "curl -u 'me:it'\\''s{}' https://x",
+            "PGPASSWORD='{}' psql",
+            "sh -c 'curl -H '\\''Authorization: Bearer {}'\\'' x'",
+        )
+        for first in commands:
+            for second in commands:
+                text = "\n".join((
+                    "alias a=" + posix(first.format("LEAK1")),
+                    "alias b=" + posix(second.format("LEAK2")),
+                    "alias st='git status'",
+                ))
+                with self.subTest(text=text):
+                    redacted = fixit_ai.redact_aliases(text)
+                    self.assertNotIn("LEAK", redacted)
+                    self.assertTrue(redacted.endswith("\nalias st='git status'"), redacted)
+                    self.assertIn("\nalias b='", redacted)
+                    self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+    def test_nested_secret_does_not_hide_another_from_the_text_before_it(self):
+        for raw in (
+            'curl -u "$(vault read --token \\"x\\"):LEAK" https://x',
+            'curl --user "me:LEAK --token \\"x\\"" https://x',
+            'Cookie: "s=LEAK; token=\\"x\\""',
+            'curl -u me":LEAK --token \\"x\\"" https://x',
+            'curl -H Cookie:a"=LEAK; token=\\"x\\"" https://x',
+            'ssh h "curl -H Cookie:\\ s=LEAK x; app --token \\"x\\""',
+            'ssh h "app --token \\"x\\"; curl -u me\\:LEAK x"',
+            """curl -d '{"secret":"{\\"token\\":\\"x\\",\\"pin\\":\\"LEAK\\"}"}' https://x""",
+            """curl -d '{"credentials":"{\\"password\\":\\"x\\",\\"client_id\\":\\"LEAK\\"}"}' x""",
+            """curl -d '{"password":"a\\"LEAK token=x"}' https://x""",
+            """x="$(curl -d "{\\"password\\": \\"aa\\\\\\"LEAK\\"}" https://x)\"""",
+            "curl -u 'me:aa'\\''b'\\''LEAK' https://x",
+            "curl -H Cookie:\\ 'token='\\''x'\\''; s=LEAK' https://x",
+            'curl -d "{\\\'password\\\': \\\'LEAK\\\', \\"token\\": \\"x\\"}" https://x',
+            "tool $'{\\\"password\\\": \\\"LEAK\\\", \\'token\\': \\'x\\'}'",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
+    def test_quote_character_in_a_secret_does_not_expose_a_later_one(self):
+        for raw in (
+            """curl -u "me:pa'ss" https://a; ssh h 'mysql -u root -pLEAK db'""",
+            """curl -H "Authorization: Bearer x'y" -H 'Cookie: theme=dark; sid=LEAK' https://h""",
+            """curl -H 'Authorization: Bearer pa"ss' -d "{\\"password\\":\\"x\\"}" -H "Cookie: a=LEAK" h""",
+            """curl -H "Cookie: s=pa'ss" -u 'me:my LEAK' https://h""",
+            """curl -u "me:pa'ss" https://h; ssh h 'sshpass -p LEAK ssh i'""",
+            """curl -H "Cookie: s=one LEAK; token=pa'ss" https://h""",
+            """curl -H "Cookie: s=x; token=it's LEAK; token=y" https://h""",
+            """curl --proxy-user 'p:LEAK' -u "me:LEAK" https://h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'",
+                         "a='" + raw.replace("'", "''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
+    def test_command_substitution_is_redacted_as_its_own_command(self):
+        for raw in (
+            """x="$(gpg --passphrase 'a"b LEAK' -d f)\"""",
+            """x="$(curl -u 'me:a"b LEAK' https://h)\"""",
+            """x="$(curl -H 'Cookie: a=b' -d "API_KEY=two LEAK" https://h)\"""",
+            """x="`mysql -p'a"b LEAK' db`\"""",
+            """x="$(ssh h "$(cat "f") --token 'two LEAK'")\"""",
+            """sig="$(curl -H 'Authorization: Signature keyId="k",signature="LEAK"' https://h)\"""",
+            """x="$(curl -H 'Cookie: prefs="a b"; sid=LEAK' https://h)\"""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    redacted = fixit_ai.redact_aliases(text)
+                    self.assertNotIn("LEAK", redacted)
+                    self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+        self.assertEqual(
+            fixit_ai.redact_secrets("""x="$(app --token 'a"b c' go)"; echo "$(date "+%s")\""""),
+            """x="$(app --token '[REDACTED]' go)"; echo "$(date "+%s")\"""",
+        )
+        self.assertEqual(
+            fixit_ai.redact_secrets("""curl -u "$(echo "me"):x y" https://h"""),
+            """curl -u "$(echo "me"):[REDACTED]" https://h""",
+        )
+        for raw in ("""echo "$(git log --format='%h' | awk '{print $1}')\"""",
+                    """echo "$(basename "$(pwd)")" `date '+%F'` $((1 + 2)) "$(unclosed 'x'"""):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_curl_login_inside_a_command_substitution_is_redacted(self):
+        for raw in (
+            """curl -u "$(echo 'me:LEAK')" https://h""",
+            """curl -u "`echo 'me:LEAK'`" https://h""",
+            """curl -u "pre$(echo 'me:LEAK')" https://h""",
+            """curl -u $(echo 'me:LEAK') https://h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+        for raw in ("""curl -u "$(cat 'login')" https://h""", """curl -u "$(op read 'op://v/x')" https://h"""):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
+    def test_escaped_substitutions_are_redacted_at_their_own_quoting_level(self):
+        def alias(text):
+            return "a='" + text.replace("'", "'\\''") + "'"
+
+        for raw, expected in (
+            (r'''x="`curl -u \"me:pa&LEAK\" h`"''', r'''x="`curl -u \"me:[REDACTED]\" h`"'''),
+            (r'''x="`curl -u \"$USER:pa&LEAK\" h`"''', r'''x="`curl -u \"$USER:[REDACTED]\" h`"'''),
+            (r'''x=`sh -c "curl -u \\"me:pa&LEAK\\" h"`''', r'''x=`sh -c "curl -u \\"me:[REDACTED]\\" h"`'''),
+            (r'''x="$(y=`curl -H "X-Api-Key: a\\"LEAK" h`; app --token "a\"b LEAK")"''',
+             r'''x="$(y=`curl -H "X-Api-Key: [REDACTED]" h`; app --token "[REDACTED]")"'''),
+            (r'''ssh h "echo $HOME \$X; x=\"\$(curl -d \"password=two LEAK\" h)\""''',
+             r'''ssh h "echo $HOME \$X; x=\"\$(curl -d \"password=[REDACTED]\" h)\""'''),
+            (r'''ssh h "x=\`app --token \"two LEAK\"\`"''', r'''ssh h "x=\`app --token \"[REDACTED]\"\`"'''),
+            (r'''x="$(y=`curl -H "X-Api-Key: a;LEAK" h`; app --token "a\"b LEAK")"''',
+             r'''x="$(y=`curl -H "X-Api-Key: [REDACTED]" h`; app --token "[REDACTED]")"'''),
+            (r'''x="$(curl -u \"me:pa&LEAK\" h)"''', 'x="$([REDACTED])"'),
+            (r'''x="$(curl -u \"me:a\\\"b LEAK\" h)"''', 'x="$([REDACTED])"'),
+            (r'''x="$(echo \"; mysql -p'a\"b LEAK' db)"''', 'x="$([REDACTED])"'),
+            (r'''x="$(echo '`'; curl -u \"me:pa&LEAK\" "$URL"; echo '`')"''', 'x="$([REDACTED])"'),
+            (r'''x="$(curl -s h | tr -d \" | cut -d: -f2)"''', r'''x="$(curl -s h | tr -d \" | cut -d: -f2)"'''),
+            (r'''x="`curl -u \"me:pa&LEAK\" "https://h"`"''', 'x="`[REDACTED]`"'),
+            (r'''x="`curl -u \"me:pa&LEAK\" h | tr -d ',"'`"''', 'x="`[REDACTED]`"'),
+            (r'''x="$(curl -u \"me:pa&LEAK\" h | tr -d ',"')"''', 'x="$([REDACTED])"'),
+            (r'''x="$(curl -u \"me:two LEAK\" "$URL")"''', 'x="$([REDACTED])"'),
+            (r'''x="$(y=`curl -u \"me:pa&LEAK\" h` "$URL")"''', 'x="$(y=`[REDACTED]` "$URL")"'),
+            (r'''ssh h 'curl -d \"password=two LEAK\" h' "$U"''', '''ssh h '[REDACTED]' "$U"'''),
+            (r'''ssh h 'echo \"hi\"' "$U"''', r'''ssh h 'echo \"hi\"' "$U"'''),
+            (r'''x="$(ssh h "app --token \"two LEAK\"" | tr -d ',"')"''',
+             r'''x="$(ssh h "app --token \"[REDACTED]\"" | tr -d ',"')"'''),
+            (r'''x="`cat "f"; app --token \"two LEAK\"`"''', 'x="`[REDACTED]`"'),
+            (r'''x="`git log --format=\"%h\" "x"`"''', r'''x="`git log --format=\"%h\" "x"`"'''),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), expected)
+                self.assertEqual(fixit_ai.redact_secrets(expected), expected)
+                self.assertEqual(fixit_ai.redact_aliases(alias(raw)), alias(expected))
+
+    def test_lone_quote_after_a_label_does_not_expose_a_later_argument(self):
+        for raw in (
+            """grep 'password="' f; ssh h "mysql -u root -pLEAK db\"""",
+            """curl -s h | grep -o 'token="[a-z]*'; curl -H "Cookie: sid=LEAK" h""",
+            """curl -d "user=me&password='A" h; curl -H 'Cookie: theme=dark; sid=LEAK' h""",
+            """awk -F'token="' "{print $2}" f; curl -H "Cookie: sid=LEAK" h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
+    def test_substitution_without_a_login_or_cookie_is_not_a_secret(self):
+        for raw in (
+            """curl -u $(op read "op://v/x/login") https://h""",
+            """curl -u `pass show "x"` https://h""",
+            """curl -u "$(id -un)" -o "$(basename "$f")" https://h""",
+            """curl -H "Cookie: $(cat 'jar')" https://h""",
+            """echo "cookie: $(date "+%F")\"""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertEqual(fixit_ai.redact_aliases(text), text)
+        for raw in (
+            """curl -u $(op read "x"):LEAK https://h""",
+            """curl -H "Cookie: $(printf 's=%s' "LEAK")" https://h""",
+            """curl -H "Cookie: sid=$(app 'x' LEAK)" https://h""",
+        ):
+            with self.subTest(raw=raw):
+                self.assertNotIn("LEAK", fixit_ai.redact_secrets(raw))
+
+    def test_every_curl_login_is_redacted(self):
+        for raw in (
+            """curl -U p:"x" -u me:"LEAK" https://h""",
+            """curl --proxy-user 'p:x' -u me:'LEAK' https://h""",
+            """curl -u "me:[REDACTED] LEAK" https://h""",
+            """curl -u me:"[REDACTED] 'LEAK'" https://h""",
+            """curl -u me:"[REDACTED]"'LEAK' https://h""",
+            """curl -u "me:[REDACTED]"'LEAK' https://h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    redacted = fixit_ai.redact_aliases(text)
+                    self.assertNotIn("LEAK", redacted)
+                    self.assertFalse(fixit_ai.has_secrets(redacted), redacted)
+
+    def test_find_print_option_in_an_alias_is_not_a_password(self):
+        for raw in ("sh -c 'find /etc/mysql -print0'", "find /etc/mysql -print0"):
+            text = "a='" + raw.replace("'", "'\\''") + "'"
+            with self.subTest(text=text):
+                self.assertEqual(fixit_ai.redact_aliases(text), text)
+
+    def test_mysql_password_that_looks_like_a_find_option_is_redacted(self):
+        for raw in ("mysql -prune db", "sudo /usr/bin/mysql -u root -pv", "cd x; PORT=1 mysqldump -path db",
+                    "a='mysql -prune db'", "sh -c 'mysql -prune db'", "sudo -u root mysql -prune db",
+                    "ssh h mysql -prune db", 'A="b c" mysql -prune db',
+                    "find /etc/mysql -exec mysql -prune db \\;"):
+            with self.subTest(raw=raw):
+                self.assertIn("-p[REDACTED]", fixit_ai.redact_secrets(raw))
+
+    def test_secrets_near_values_spliced_into_quoted_json_are_redacted(self):
+        body = """curl -d '{"user":"'"$U"'","password":"'"$P"'"}' h"""
+        for raw in (
+            body + '; ssh h "mysql -u root -pLEAK db"',
+            body + '; sshpass -p "a LEAK" ssh h',
+            body[:-1] + '-u "me:pa LEAK" https://example.com',
+            """curl -d '{"password":"'"LEAK"'"}' h""",
+            """curl -d '{"password":"'LEAK'"}' h""",
+            """curl -d '{"password":"'"$P"'LEAK"}' h""",
+            """curl -d '{"user":"'"$U"'","password":"two LEAK'"$P"'"}' h""",
+            """jq -n '{"token":"'LEAK'", "password":"'"$P"'"}' | sshpass -p "a LEAK" ssh h""",
+            """mysql -e 'token="'LEAK'", secret="'"$P"'two LEAK"' f""",
+            """sed -i 's/a="'"$U"'" password=".*"/password="'"$P"'"/' f; ssh h 'mysql -u root -pLEAK db'""",
+            """grep "^"'token="' f; curl -H "Cookie: sid=LEAK" h""",
+            """grep $x'password="' f; ssh h "mysql -u root -pLEAK db\"""",
+            """curl -d '{"password":"pre'$V'LEAK"}' h""",
+            """curl -d '{"password":"pre'"$(date)"'LEAK"}' h""",
+            """curl -d '{"password":"'$(cat f)'LEAK"}' h""",
+            """curl -d '{"password":"'`cat f`'LEAK"}' h""",
+            "curl --token=$(cat f)LEAK h",
+            "kill `pgrep -f token=k1`; mysql -h `hostname` -u root -pLEAK db",
+            "T=`login --password k1`; curl h/`date +%F` -u me:LEAK",
+            "use `--password k1` not `mysql -u root -pLEAK db`",
+            "curl -H 'X-Api-Key: k1' \\\n  -u me:LEAK https://example.com",
+            "mysql -h x \\\n  -pLEAK db",
+            "sshpass \\\n  -p LEAK ssh h",
+            r"""curl -d "{\"user\":\""$U"\",\"password\":\"two LEAK\"}" h""",
+            r"""curl -d "{\"password\":\""LEAK"\"}" h""",
+            """sh -c 'curl -H '"'"'X-Api-Key: two LEAK'"'"' h'""",
+            "sh -c \"read -p 'Password: ' p; curl -u 'me:two LEAK' h\"",
+            "sh -c \"cd x\ncurl -d 'password='\\\"two LEAK\\\"'&user=me' h\"",
+            "read -sp 'Password: ' P; ssh h 'mysql -u root -pLEAK db'",
+            "grep 'password:' f; ssh h 'mysql -u root -pLEAK db'",
+            "curl -H 'Authorization: Bearer '$K h; ssh h 'mysql -u root -pLEAK db'",
+            "curl -H 'X-Api-Key: '$K -u 'me:two LEAK' h",
+            "curl -d 'password='$P h; ssh h 'mysql -u root -pLEAK db'",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'", "a='" + raw.replace("'", "''") + "'"):
+                with self.subTest(text=text):
+                    self.assertTrue(fixit_ai.has_secrets(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
+    def test_login_on_a_continued_line_of_a_multiline_alias_is_redacted(self):
+        for text in (r"""a=$'curl -H "X-Api-Key: k1" \\\n  -u me:LEAK https://h'""",
+                     r"""a=$'export TOKEN="k1"; mysql -h x \\\n  -pLEAK db'"""):
+            with self.subTest(text=text):
+                self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+
+    def test_login_at_the_start_of_a_continued_line_is_redacted(self):
+        for raw in ("mysql -u root \\\n-pLEAK -h $(ssh -p2222 h hostname) db",
+                    "echo $(mysql -u a \\\n-pLEAK db) $(mysql -u b -pX1 db)",
+                    "curl -s \\\n-u me:LEAK h/$(curl -u a:b h)"):
+            ansi = "a=$'" + raw.replace("\\", "\\\\").replace("\n", "\\n") + "'"
+            for text in ("alias a='" + raw + "'", ansi):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+
+    def test_literal_backtick_in_single_quotes_does_not_end_a_later_value(self):
+        for raw in ("echo '`'; mysql -p`whoami`LEAK db",
+                    "echo $'`'; mysql -pab`whoami`LEAK db",
+                    "git commit -m 'use ` here'; curl -u me:`whoami`LEAK h",
+                    "echo '`'; app --token `whoami`LEAK"):
+            for text in (raw, "alias a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertTrue(fixit_ai.has_secrets(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+        self.assertEqual(fixit_ai.redact_secrets("echo '`'; echo `mysql -pLEAK`; ls"),
+                         "echo '`'; echo `mysql -p[REDACTED]`; ls")
+
+    def test_unclosed_substitutions_do_not_slow_redaction_down(self):
+        for text in ("$(" * 20000, "`" + "$( " * 20000, '"' + '\\"' * 20000 + '"x'):
+            with self.subTest(text=text[:10]):
+                started = time.monotonic()
+                self.assertEqual(fixit_ai.redact_secrets(text), text)
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_alias_that_was_cut_off_is_dropped(self):
+        whole = "alias a='git status'\n"
+        for cut in ("alias b='curl -u '\\''me:two LEAK", "b=$'cd x\\nLEAK", "alias b='cd x\nLEAK", 'b="LEAK'):
+            with self.subTest(cut=cut):
+                self.assertEqual(fixit_ai.redact_aliases(whole + cut), whole)
+                self.assertEqual(fixit_ai.redact_aliases(cut), "")
+        self.assertEqual(fixit_ai.redact_aliases(whole + "b=ls"), whole + "b=ls")
+
+    def test_text_around_a_nested_secret_is_preserved(self):
+        cases = (
+            ("a='PGPASSWORD='\\''x y'\\'' psql; git status'",
+             "a='PGPASSWORD='\\''[REDACTED]'\\'' psql; git status'"),
+            ('a="echo \\$HOME; app --token \\"x y\\" go"',
+             'a="echo \\$HOME; app --token \\"[REDACTED]\\" go"'),
+            ("a=$'printf \\e[0m \\\\d\\napp --token \\'x y\\' go'",
+             "a=$'printf \\e[0m \\\\d\\napp --token \\'[REDACTED]\\' go'"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), expected)
+
+    def test_nested_quotes_without_secrets_are_unchanged(self):
+        for raw in (
+            "a='don'\\''t '\\'\\'' x'",
+            "a=\\''x y'\\'' z'",
+            "a=$'one\\ntwo \\'x\\' \\e[0m'",
+            "a='find /etc/mysql -name '\\''*.cnf'\\'' -print'",
+            "a='sh -c '\\''find /etc/mysql -print'\\'",
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
     def test_ordinary_commands_are_not_mistaken_for_credentials(self):
         for raw in (
             "docker run -u 1000:1000 image",
@@ -424,6 +817,24 @@ class TestSecretRedaction(unittest.TestCase):
             "https://example.com:443?next=/@scope/pkg",
             "http://localhost:$PORT/@scope/pkg",
             "tool --private-key keys/id.pem",
+            "find /etc/mysql -print",
+            "find /etc/mysql -print0|xargs -0 ls",
+            "find . -path ./mysql -prune -o -print",
+            "find /var/lib/mysql -perm 644",
+            "sudo -u root find /etc/mysql -print",
+            "find / \\( -path /var/lib/mysql -o -path /proc \\) -prune -o -print",
+            "x=$(find /etc/mysql -print)",
+            "read -sp 'Password: ' P",
+            "a='read -sp '\\''Password: '\\'' P; export P'",
+            "grep 'password:' f",
+            'echo "$(find /etc/mysql -print)"',
+            "mkdir /srv/mysql -pv",
+            'curl --user-agent="Mozilla/5.0 (X11; rv:10)" https://example.com',
+            "curl --user-agent=foo:bar https://example.com",
+            "http://localhost:$PORT/users/@me",
+            "http://localhost:${PORT}/users/@me",
+            "http://localhost:${API_PORT:-3000}/users/@me",
+            "http://localhost:${P:-3000}/users/@me",
         ):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
@@ -433,6 +844,11 @@ class TestSecretRedaction(unittest.TestCase):
         for chunk in ("--a-", "A_", "curl -u ", "http://", "a://b:", "API_KEY='", "pass",
                       "Cookie:a=b;", "a://", "--password-"):
             fixit_ai.redact_secrets(chunk * (8000 // len(chunk)))
+        for chunk in ("$''", "'a'", '"a"', "\\\\", "$'\\'", "$a"):
+            fixit_ai.redact_secrets("a=" + chunk * (8000 // len(chunk)) + '"')
+        for opening, closing in (('"$(', ')"'), ("$('", "')"), ("`'", "'`")):
+            nested = opening * 1000 + "--token x" + closing * 1000
+            self.assertNotIn("--token x", fixit_ai.redact_secrets(nested))
         self.assertLess(time.monotonic() - started, 10)
 
     def test_multiple_values_are_fully_redacted(self):
