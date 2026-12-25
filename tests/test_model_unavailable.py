@@ -567,7 +567,7 @@ class OneShotRecoveryTests(FakeProviderCase):
                                     FX_MODEL=OLD_CLAUDE, FX_VARIANT="low")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, "approved\nsuggest:ls -la\n")
-                self.assertEqual(result.stderr, "\033[36m…resolving\033[0m\n" + CLAUDE_NOTICE)
+                self.assertEqual(result.stderr, "\033[36m…asking claude\033[0m\n" + CLAUDE_NOTICE)
                 first, second = self.records()
                 index = first["args"].index("--model")
                 self.assertEqual(first["args"][:index] + first["args"][index + 2:], second["args"])

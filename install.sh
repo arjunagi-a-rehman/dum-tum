@@ -29,6 +29,7 @@ BASH_PROFILE_MARKER_BEGIN="# >>> dum-tum bashrc loader >>>"
 BASH_PROFILE_MARKER_END="# <<< dum-tum bashrc loader <<<"
 INSTALL_SENTINEL=".dum-tum-install"
 INSTALL_SENTINEL_VALUE="dum-tum-install-v1"
+AI_APPROVALS=".ai-approved"
 RUNTIME_FILES=(fixit-common.sh fixit.zsh fixit.bash fixit-ai.py)
 RUNTIME_PACKAGE="fixit_ai"
 RUNTIME_PACKAGE_FILES=(__init__.py antigravity.py bodies.py cli.py context.py helptext.py opencode.py payloads.py rcfile.py repair.py secrets.py shellwords.py supervisor.py text.py tty.py)
@@ -497,7 +498,7 @@ install_directory_is_exclusive() {
   unexpected="$(find "$target" -mindepth 1 -maxdepth 1 \
     ! \( -name fixit-common.sh -o -name fixit.zsh -o -name fixit.bash \
          -o -name fixit-ai.py -o -name "$RUNTIME_PACKAGE" \
-         -o -name "$INSTALL_SENTINEL" \) \
+         -o -name "$INSTALL_SENTINEL" -o \( -name "$AI_APPROVALS" -type f \) \) \
     -print -quit)" || return 1
   [[ -z "$unexpected" ]]
 }
