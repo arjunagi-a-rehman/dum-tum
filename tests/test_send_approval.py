@@ -149,6 +149,16 @@ class SendApprovalTest(unittest.TestCase):
             self.assertIn("could be a password typed by mistake", output)
             self.assertEqual(self.sent(), ["openai"])
 
+    def test_fix_asks_again_for_a_single_unknown_word(self):
+        for session in self.sessions():
+            self.approve(session)
+            for line in ("Zq7xWv93kLmPqR", "  Zq7xWv93kLmPqR  "):
+                self.cancel(session, line)
+                self.assertIn("could be a password typed by mistake", self.cancel(session, "fix"))
+            self.assertEqual(self.sent(), ["openai"])
+            session.command("false one two")
+            self.assertIn("…asking openai", self.go_straight(session, "fix"))
+
     def test_no_terminal_means_nothing_is_sent(self):
         for session in self.sessions():
             self.approve(session)
