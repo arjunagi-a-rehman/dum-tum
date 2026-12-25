@@ -340,30 +340,36 @@ def _escape_double(text: str, mark: str, quote: bool) -> str:
     return re.sub(mark + r"(\\*)([$`])|" + _KEPT_ESCAPE + r"\\|[\\\"]", encode, text)
 
 
-def _escaped_quotes(text: str, backticks: bool, in_double: bool) -> tuple:
-    """Return whether to unescape the double quotes in a substitution, and whether some are plain."""
-    if not (backticks and in_double):
-        text = _BACKTICKS.sub(lambda match: "x" * len(match[0]), text)
-    slashes = {match.end() - 1: len(match[1]) % 2 == 1 for match in re.finditer(r'(\\*)"', text)}
-    escaped = [index for index in slashes if slashes[index]]
-    plain = len(escaped) < len(slashes)
-    if escaped and not (in_double and (backticks or not plain)):
-        enclosing = _enclosing_quotes(text)
-        return any(enclosing[index] < 0 for index in escaped), plain
-    return bool(escaped), plain
+def _escaped_quotes(text: str) -> list:
+    return [match.end() - 1 for match in re.finditer(r'(\\*)"', text) if len(match[1]) % 2]
+
+
+def _has_misplaced_quotes(text: str) -> bool:
+    """Return whether an escaped double quote is outside all quotes, with or without nested backticks."""
+    for view in (text, _BACKTICKS.sub(lambda match: "x" * len(match[0]), text)):
+        escaped = _escaped_quotes(view)
+        if escaped:
+            enclosing = _enclosing_quotes(view)
+            if any(enclosing[index] < 0 for index in escaped):
+                return True
+    return False
 
 
 def _redact_substitution(text: str, backticks: bool, in_double: bool, set_aside: list, depth: int) -> str:
-    quote, plain = _escaped_quotes(text, backticks, in_double)
-    if not quote and not backticks:
+    """Redact a substitution's contents, or hide them all when it is unclear what their quotes mean."""
+    escaped = len(_escaped_quotes(text))
+    unescapes = backticks and in_double
+    unclear = escaped > 0 and (
+        escaped % 2 == 1 or escaped < text.count('"') if unescapes else _has_misplaced_quotes(text))
+    if not backticks and not unclear:
         return _redact(text, False, set_aside, depth + 1)
     mark = _ESCAPED_MARKS[depth]
+    quote = unescapes or unclear
     inner = _unescape_double(text, mark, quote)
     redacted = _redact(inner, False, set_aside, depth + 1)
-    mixed = quote and plain
-    if redacted == inner:
-        return _redact(text, False, set_aside, depth + 1) if mixed else text
-    return _REDACTED if mixed else _escape_double(redacted, mark, quote)
+    if redacted != inner:
+        return _REDACTED if unclear else _escape_double(redacted, mark, quote and escaped > 0)
+    return _redact(text, False, set_aside, depth + 1) if unclear else text
 
 
 def _substitution_end(text: str, start: int) -> int:
