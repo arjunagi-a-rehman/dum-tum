@@ -118,7 +118,7 @@ class SecurityRegressionTest(unittest.TestCase):
                 with self.subTest(shell=shell, mode=mode), tempfile.TemporaryDirectory() as tmp:
                     Path(tmp, "sitecustomize.py").write_text(
                         "import os, sys\n"
-                        "if sys.argv[1:] == ['tty-choice']:\n"
+                        "if sys.argv[1:2] == ['tty-choice']:\n"
                         "    os.read = lambda fd, count: b''\n"
                     )
                     marker = Path(tmp, "executed")

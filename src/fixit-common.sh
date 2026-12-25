@@ -144,12 +144,12 @@ _fx_confirm() {
     printf '? refusing a suggestion with hidden controls or history expansion\n' >&2
     return 1
   }
-  local prompt='[Enter] run  [e] edit  [n] cancel'
-  [[ "$mode" == edit ]] && prompt='[e] edit  [n] cancel'
-  key="$(printf '→ %s\n%s ' "$cmd" "$prompt" | python3 "$_FX_AI_PY" tty-choice)" || return 1
+  local prompt='[Enter] run  [e] edit  [n] cancel' keys=$'\nye'
+  [[ "$mode" == edit ]] && prompt='[e] edit  [n] cancel' keys=e
+  key="$(printf '→ %s\n%s ' "$cmd" "$prompt" | python3 "$_FX_AI_PY" tty-choice "$keys")" || return 1
   [[ -z "$key" ]] && key=$'\n'
   case "$key" in
-    $'\n'|$'\r')
+    $'\n'|y)
       [[ "$mode" == edit ]] && return 1
       if [[ "${_FX_ZLE_CONFIRM:-0}" -eq 1 ]]; then
         _FX_ZLE_CMD="$cmd"
@@ -163,7 +163,7 @@ _fx_confirm() {
         eval "$cmd"
       fi
       ;;
-    e|E)
+    e)
       if [[ "${_FX_ZLE_CONFIRM:-0}" -eq 1 ]]; then
         _FX_ZLE_CMD="$cmd"
         return 0
@@ -317,10 +317,8 @@ _fx_ai_user_payload() {
 _fx_confirm_ai_send() {
   [[ -t 2 ]] || return 1
   [[ "${FX_AI_CONFIRM:-never}" != never ]] || return 0
-  local key
-  key="$(printf 'AI request to %s:\n%s\n[y] send  [n] cancel ' \
-    "${FX_PROVIDER:-openrouter}" "$_FX_APPROVED_PAYLOAD" | python3 "$_FX_AI_PY" tty-choice)" || return 1
-  [[ "$key" == y || "$key" == Y ]]
+  printf 'AI request to %s:\n%s\n[y] send  [n] cancel ' \
+    "${FX_PROVIDER:-openrouter}" "$_FX_APPROVED_PAYLOAD" | python3 "$_FX_AI_PY" tty-choice y >/dev/null
 }
 
 _fx_shell_name() {
