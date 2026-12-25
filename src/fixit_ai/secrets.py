@@ -84,7 +84,7 @@ _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
     r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*["\']?\ufdd0)|'
-    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?\\?:(?!//))|'
+    r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*(?:"[^"\r\n:]*|\'[^\'\r\n:]*)?\\?:(?!//|\[REDACTED\](?:["\'\s]|$)))|'
     r'sshpass\s+(?:-v\s+)?-p\s*|'
     r'(?<!-name )(?<!-name=)(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\r\n;&|]{0,500}?\s(?-i:-p)(?=\S)'
     r'(?!(?:[\d.]+:)?\d{1,5}:\d{1,5}(?:/\w+)?(?:\s|$))'
@@ -210,6 +210,11 @@ def _value_end(text: str, start: int, outer: str) -> int:
             if index > start and char == outer:
                 break
             closing = _closing_quote(text, index + 1, char)
+            if outer and char != outer:
+                enclosing_end = _closing_quote(text, index + 1, outer)
+                if 0 <= enclosing_end and not 0 <= closing < enclosing_end:
+                    index += 1
+                    continue
             if closing < 0:
                 return index if char == outer else len(text)
             index = closing + 1
@@ -234,6 +239,9 @@ def _innermost_quote(text: str, opened: int, end: int) -> tuple:
     outer = text[opened]
     other = "'" if outer == '"' else '"'
     if text.count(other, opened + 1, end) % 2:
+        outer_end = _closing_quote(text, end, outer)
+        if outer_end >= 0 and text.find(other, end, outer_end) < 0:
+            return opened, outer, ""
         return text.rfind(other, opened + 1, end), other, outer
     return opened, outer, ""
 
@@ -356,7 +364,11 @@ def _redact(text: str, quoted: bool) -> str:
         text = pattern.sub(_redact_baseline, text)
     text = _SLASHED_CREDENTIAL_URL.sub(r'\g<prefix>[REDACTED]', text)
     for pattern, whole_argument in _VALUE_PATTERNS:
-        text = _redact_values(text, pattern, whole_argument, quoted)
+        for _ in range(8 if pattern is _COMMAND_OPTION else 1):
+            unchanged = text
+            text = _redact_values(text, pattern, whole_argument, quoted)
+            if text == unchanged:
+                break
     text = _TOKEN_URL.sub(r'\g<prefix>[REDACTED]', text)
     text = _HIGH_CONFIDENCE_KEYS.sub("[REDACTED-KEY]", text)
     return _SET_ASIDE.sub(lambda match: set_aside[int(match[1])], text)

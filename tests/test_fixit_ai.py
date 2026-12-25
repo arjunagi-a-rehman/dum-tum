@@ -520,6 +520,23 @@ class TestSecretRedaction(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
 
+    def test_quote_character_in_a_secret_does_not_expose_a_later_one(self):
+        for raw in (
+            """curl -u "me:pa'ss" https://a; ssh h 'mysql -u root -pLEAK db'""",
+            """curl -H "Authorization: Bearer x'y" -H 'Cookie: theme=dark; sid=LEAK' https://h""",
+            """curl -H 'Authorization: Bearer pa"ss' -d "{\\"password\\":\\"x\\"}" -H "Cookie: a=LEAK" h""",
+            """curl -H "Cookie: s=pa'ss" -u 'me:my LEAK' https://h""",
+            """curl -u "me:pa'ss" https://h; ssh h 'sshpass -p LEAK ssh i'""",
+            """curl -H "Cookie: s=one LEAK; token=pa'ss" https://h""",
+            """curl -H "Cookie: s=x; token=it's LEAK; token=y" https://h""",
+            """curl --proxy-user 'p:LEAK' -u "me:LEAK" https://h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'",
+                         "a='" + raw.replace("'", "''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+
     def test_alias_that_was_cut_off_is_dropped(self):
         whole = "alias a='git status'\n"
         for cut in ("alias b='curl -u '\\''me:two LEAK", "b=$'cd x\\nLEAK", "alias b='cd x\nLEAK", 'b="LEAK'):
