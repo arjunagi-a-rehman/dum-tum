@@ -427,6 +427,47 @@ _fx_transport_extract() { printf '%s\\n%s\\n' "$3" "$4"; }
                 for index, model in enumerate(self.suggested(provider), 2):
                     self.assertIn(f"[{index}] {model}\n", output)
 
+    def test_provider_menu_offers_antigravity_and_keeps_it_as_the_current_choice(self):
+        for current, expected in (("antigravity", "antigravity"), ("claude", "claude"), (None, "opencode")):
+            with self.subTest(current=current):
+                self.rc.unlink(missing_ok=True)
+                values = {"FX_PROVIDER": current} if current else {}
+                output = self.install_interactive(env=self.env(**values))
+                self.assertIn("[7] Antigravity CLI (uses your local agy auth; no verified tool block)\n", output)
+                self.assertIn("[8] Skip AI", output)
+                self.assertIn(f"Provider: {expected}\n", output)
+                self.assertIn(f"export FX_PROVIDER='{expected}'\n", self.rc.read_text())
+                self.assertEqual("does not have a verified no-tools boundary" in output, expected == "antigravity")
+
+    def test_provider_menu_keeps_antigravity_saved_in_the_shell_config(self):
+        self.save("antigravity")
+        output = self.install_interactive(env=self.env())
+        self.assertIn("Provider: antigravity\n", output)
+
+    def test_provider_menu_can_select_antigravity(self):
+        output = self.install_interactive(env=self.env(), answers=("7",))
+        self.assertIn("Provider: antigravity\n", output)
+        self.assertIn("does not have a verified no-tools boundary", output)
+
+    def test_provider_menu_never_defaults_to_antigravity_on_its_own(self):
+        for name in ("opencode", "claude", "codex"):
+            (self.stubs / name).unlink()
+        output = self.install_interactive(env=self.env("openrouter"))
+        self.assertIn("[5] Antigravity CLI", output)
+        self.assertIn("Provider: openrouter\n", output)
+
+    def test_provider_menu_explains_a_current_provider_it_cannot_offer(self):
+        output = self.install_interactive(env=self.env(FX_PROVIDER="codex"))
+        self.assertIn("but it is not supported", output)
+        self.assertNotIn("Detected Codex", output)
+        self.assertNotIn("] Codex", output)
+        self.assertIn("Your current provider, codex, is not supported", output)
+        (self.stubs / "agy").unlink()
+        self.rc.unlink()
+        output = self.install_interactive(env=self.env(FX_PROVIDER="antigravity"))
+        self.assertIn("Your current provider, antigravity, was not found on PATH", output)
+        self.assertNotIn("] Antigravity", output)
+
     def test_menu_choice_and_custom_model_are_saved(self):
         choices = self.suggested("openrouter")
         self.install_interactive("--provider", "openrouter", env=self.env("openrouter"), answers=("4",))
