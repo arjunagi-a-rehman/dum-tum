@@ -565,6 +565,21 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(fixit_ai.redact_secrets(raw), raw)
 
+    def test_curl_login_inside_a_command_substitution_is_redacted(self):
+        for raw in (
+            """curl -u "$(echo 'me:LEAK')" https://h""",
+            """curl -u "`echo 'me:LEAK'`" https://h""",
+            """curl -u "pre$(echo 'me:LEAK')" https://h""",
+            """curl -u $(echo 'me:LEAK') https://h""",
+        ):
+            for text in (raw, "a='" + raw.replace("'", "'\\''") + "'"):
+                with self.subTest(text=text):
+                    self.assertNotIn("LEAK", fixit_ai.redact_aliases(text))
+                    self.assertNotIn("LEAK", fixit_ai.redact_secrets(text))
+        for raw in ("""curl -u "$(cat 'login')" https://h""", """curl -u "$(op read 'op://v/x')" https://h"""):
+            with self.subTest(raw=raw):
+                self.assertEqual(fixit_ai.redact_secrets(raw), raw)
+
     def test_every_curl_login_is_redacted(self):
         for raw in (
             """curl -U p:"x" -u me:"LEAK" https://h""",

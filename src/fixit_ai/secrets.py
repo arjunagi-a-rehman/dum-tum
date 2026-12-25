@@ -83,7 +83,7 @@ _LABEL = re.compile(
 _COMMAND_OPTION = re.compile(
     r'(?i)\b' + _NAME + r'(?:'
     r'curl\b[^\r\n;&|]{0,500}?\s(?:-[a-z0-9#]*u|--user(?!-agent)|--proxy-user)(?:\s*=\s*|\s*)'
-    r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*["\']?\ufdd0)|'
+    r'(?:(?=(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\.|[^\s:"\'\\\ufdd0])*(?:["\']?\ufdd0|"[^"\r\n:\ufdd3]*\ufdd3))|'
     r'(?:"[^"\r\n:]*"|\'[^\'\r\n:]*\'|\\[^:]|[^\s:"\'\\])*'
     r'(?:(?:"[^"\r\n:]*|\'[^\'\r\n:]*)\\?:(?!//|\[REDACTED\]["\'])|'
     r'\\?:(?!//|["\']\[REDACTED\]["\']|\[REDACTED\](?:["\'\s]|$))))|'
@@ -142,11 +142,12 @@ _ALIAS_START = (
 _ALIAS = re.compile(_ALIAS_START + r"+(?<!=)(?:\n|\Z)")
 _CUT_ALIAS = re.compile(_ALIAS_START + r"*(?:\$'(?:\\.|[^'\\])*|'[^']*|\"(?:\\.|[^\"\\])*)\Z")
 _KEPT_ESCAPE = "\ufdd2"
-_SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd1")
+_HAS_COLON = "\ufdd3"
+_SET_ASIDE = re.compile("\ufdd0([0-9]+)\ufdd3?\ufdd1")
 _ANSI_REST = re.compile(r"(?s)'(?:\\.|[^'\\])*'")
 _BACKTICK_REST = re.compile(r"(?s)(?:\\.|[^`\\])*`")
 _MAX_DEPTH = 20
-_RESERVED = re.compile("[\ufdd0-\ufdd2]")
+_RESERVED = re.compile("[\ufdd0-\ufdd3]")
 _ADJOINING = re.compile(r"""["'][^\s;&|<>(),}\]:\\]""")
 _DOUBLE_ESCAPES = {'"': '"', "\\": "\\"}
 _ANSI_ESCAPES = {"'": "'", "\\": "\\", "n": "\n", "t": "\t"}
@@ -369,7 +370,8 @@ def _redact_substitutions(text: str, set_aside: list, depth: int) -> str:
             if end >= 0 and ("'" in text[start:end] or '"' in text[start:end]):
                 contents = _redact(text[start:end], False, set_aside, depth + 1)
                 set_aside.append(contents)
-                parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}\ufdd1"))
+                colon = _HAS_COLON if re.search(r":(?!//)", contents) else ""
+                parts.extend((text[copied:start], f"\ufdd0{len(set_aside) - 1}{colon}\ufdd1"))
                 copied = end
             index = max(index, end)
         index += 1
